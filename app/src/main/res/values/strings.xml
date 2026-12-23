@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FreeSmoothVideo</string>
+    <string name="probe_title">Phone speed test</string>
+    <string name="probe_intro">This measures how well your phone can turn 30 fps video into 60 and 120 fps. Unplug the charger, close other apps and keep this screen open while it runs.</string>
+    <string name="probe_quick">Quick test, about 2 minutes</string>
+    <string name="probe_full">Full test, about 17 minutes</string>
+    <string name="probe_preview">Watch the comparison</string>
+    <string name="probe_stop">Stop</string>
+    <string name="probe_share">Share report</string>
+    <string name="probe_copy">Copy report</string>
+    <string name="probe_copied">Report copied</string>
+    <string name="probe_preview_hint">Left: 30 fps as recorded. Right: smoothed.</string>
+    <string name="probe_quiet">Try not to touch the screen while the test runs.</string>
+    <string name="probe_stopped">Stopped. No report was made.</string>
+    <string name="probe_folded">The screen changed during the test. Start it again and keep the phone folded or unfolded the whole time.</string>
+    <string name="probe_failed">The test failed: %1$s</string>
+    <string name="probe_report_subject">FreeSmoothVideo speed test</string>
+</resources>

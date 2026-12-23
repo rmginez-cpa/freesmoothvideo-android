@@ -1,0 +1,88 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5 # also validates the Gradle wrapper
+      - name: Install the software GLES driver for the engine tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri
+      - name: Install the Android packages this project pins
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "ndk;29.0.14206865" "cmake;3.31.6"
+      - name: Test, lint and build
+        # Maven Central sometimes answers 429 (too many requests). Only that is tried again.
+        run: |
+          set -o pipefail
+          for wait in 20 40 80 0; do
+            ./gradlew test :app:lintPreview :app:assembleDebug :app:assemblePreview 2>&1 | tee build.log && exit 0
+            grep -qE '429|Too Many Requests' build.log || exit 1
+            sleep $wait
+          done
+          exit 1
+      - name: Check the APK
+        run: tools/check-apk.sh app/build/outputs/apk/preview/app-preview.apk
+      - uses: actions/upload-artifact@v5
+        with:
+          name: FreeSmoothVideo-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v5
+        if: failure()
+        with:
+          name: reports
+          path: '**/build/reports'
+
+  emulator:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      IMAGE: system-images;android-36;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: FreeSmoothVideo-debug
+          path: app/build/outputs/apk/debug
+      - name: Start an emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          # Without this, avdmanager and the emulator look in different folders on these machines.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          yes | "$tools/sdkmanager" --licenses > /dev/null || true
+          "$tools/sdkmanager" emulator platform-tools "$IMAGE"
+          echo no | "$tools/avdmanager" create avd -n ci -k "$IMAGE"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -no-snapshot \
+            -no-metrics -gpu swangle -feature GLESDynamicVersion -memory 4096 > emulator.log 2>&1 &
+      - name: Run the smoke test
+        run: tools/emulator-smoke.sh
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: smoke
+          path: |
+            build/smoke
+            emulator.log

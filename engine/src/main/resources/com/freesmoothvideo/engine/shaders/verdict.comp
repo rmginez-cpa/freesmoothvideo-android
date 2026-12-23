@@ -1,0 +1,67 @@
+#version 310 es
+// Decides whether A and B belong to the same shot. Runs as one workgroup.
+// A cut needs both signs: most blocks match badly, and the brightness histograms of the
+// 3x3 screen regions differ. Fast water has only the first, a flash mostly the second.
+precision highp float;
+precision highp int;
+precision highp image2D;
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(binding = 0) uniform highp sampler2D field;
+layout(binding = 1) uniform highp sampler2D smallA;
+layout(binding = 2) uniform highp sampler2D smallB;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D verdict; // cut, bad share, histogram distance
+
+const int WORKERS = 128;
+const int BINS = 32;
+const int CELLS = 9 * BINS;
+const float BAD_ERROR = 12.0 / 255.0;
+const float CUT_BAD_SHARE = 0.75;
+const float CUT_HISTOGRAM = 0.18;
+
+shared int histogram[CELLS]; // A counts minus B counts
+shared int bad;
+shared int difference;
+
+void main() {
+    int id = int(gl_LocalInvocationIndex);
+    for (int i = id; i < CELLS; i += WORKERS) histogram[i] = 0;
+    if (id == 0) { bad = 0; difference = 0; }
+    memoryBarrierShared();
+    barrier();
+
+    ivec2 grid = textureSize(field, 0);
+    int blocks = grid.x * grid.y;
+    int myBad = 0;
+    for (int i = id; i < blocks; i += WORKERS) {
+        if (texelFetch(field, ivec2(i % grid.x, i / grid.x), 0).z > BAD_ERROR) myBad++;
+    }
+    atomicAdd(bad, myBad);
+
+    ivec2 size = textureSize(smallA, 0);
+    int pixels = size.x * size.y;
+    for (int i = id; i < pixels; i += WORKERS) {
+        ivec2 p = ivec2(i % size.x, i / size.x);
+        int region = (p.y * 3 / size.y) * 3 + p.x * 3 / size.x;
+        int a = int(texelFetch(smallA, p, 0).r * 255.0 + 0.5) / 8;
+        int b = int(texelFetch(smallB, p, 0).r * 255.0 + 0.5) / 8;
+        if (a != b) {
+            atomicAdd(histogram[region * BINS + a], 1);
+            atomicAdd(histogram[region * BINS + b], -1);
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+
+    int mine = 0;
+    for (int i = id; i < CELLS; i += WORKERS) mine += abs(histogram[i]);
+    atomicAdd(difference, mine);
+    memoryBarrierShared();
+    barrier();
+
+    if (id == 0) {
+        float badShare = float(bad) / float(blocks);
+        float change = float(difference) * 0.5 / float(pixels);
+        bool cut = badShare > CUT_BAD_SHARE && change > CUT_HISTOGRAM;
+        imageStore(verdict, ivec2(0), vec4(cut ? 1.0 : 0.0, badShare, change, 1.0));
+    }
+}

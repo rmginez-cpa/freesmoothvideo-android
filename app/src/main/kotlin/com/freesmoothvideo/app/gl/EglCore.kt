@@ -1,0 +1,81 @@
+package com.freesmoothvideo.app.gl
+
+import android.opengl.EGL14
+import android.opengl.EGL15
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
+import android.view.Surface
+import com.freesmoothvideo.engine.GlesException
+
+/** An OpenGL ES 3.1 context with a tiny offscreen surface and, optionally, one window. */
+class EglCore {
+    val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    private val config: EGLConfig
+    private val context: EGLContext
+    private val offscreen: EGLSurface
+    var window: EGLSurface = EGL14.EGL_NO_SURFACE
+        private set
+
+    init {
+        val version = IntArray(2)
+        check(EGL14.eglInitialize(display, version, 0, version, 1), "eglInitialize")
+        val attributes = intArrayOf(
+            EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 0,
+            EGL14.EGL_NONE,
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val count = IntArray(1)
+        check(EGL14.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0) && count[0] > 0, "eglChooseConfig")
+        config = configs[0]!!
+        context = EGL14.eglCreateContext(
+            display, config, EGL14.EGL_NO_CONTEXT,
+            intArrayOf(EGL15.EGL_CONTEXT_MAJOR_VERSION, 3, EGL15.EGL_CONTEXT_MINOR_VERSION, 1, EGL14.EGL_NONE), 0,
+        )
+        check(context != EGL14.EGL_NO_CONTEXT, "eglCreateContext")
+        offscreen = EGL14.eglCreatePbufferSurface(
+            display, config, intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0,
+        )
+        check(offscreen != EGL14.EGL_NO_SURFACE, "eglCreatePbufferSurface")
+        useOffscreen()
+    }
+
+    fun useOffscreen() = check(EGL14.eglMakeCurrent(display, offscreen, offscreen, context), "eglMakeCurrent")
+
+    fun openWindow(surface: Surface) {
+        closeWindow()
+        window = EGL14.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
+        check(window != EGL14.EGL_NO_SURFACE, "eglCreateWindowSurface")
+        check(EGL14.eglMakeCurrent(display, window, window, context), "eglMakeCurrent")
+    }
+
+    fun closeWindow() {
+        if (window == EGL14.EGL_NO_SURFACE) return
+        useOffscreen()
+        EGL14.eglDestroySurface(display, window)
+        window = EGL14.EGL_NO_SURFACE
+    }
+
+    /** Returns false when the window is gone. */
+    fun swap(presentAtNs: Long): Boolean {
+        EGLExt.eglPresentationTimeANDROID(display, window, presentAtNs)
+        return EGL14.eglSwapBuffers(display, window)
+    }
+
+    fun release() {
+        EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+        if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, window)
+        window = EGL14.EGL_NO_SURFACE
+        EGL14.eglDestroySurface(display, offscreen)
+        EGL14.eglDestroyContext(display, context)
+        // The display stays initialised: Android's own UI shares it.
+    }
+
+    private fun check(ok: Boolean, call: String) {
+        if (!ok) throw GlesException("$call failed: 0x${EGL14.eglGetError().toString(16)}")
+    }
+}
