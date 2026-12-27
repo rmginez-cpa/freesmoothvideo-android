@@ -269,11 +269,36 @@ class PacerTest {
 
     @Test
     fun `a screen that becomes slower has not missed anything`() {
-        for ((from, to) in listOf(120.0 to 60.0, 120.0 to 40.0, 60.0 to 120.0)) {
+        for ((from, to) in listOf(120.0 to 60.0, 120.0 to 48.0, 120.0 to 40.0, 60.0 to 120.0)) {
             val world = Case("24", from).played(3000.0, noise = Noise(missed = 0.0))
             world.changeScreen(to)
             world.play(3000.0)
             assertEquals("$from to $to", 0, world.countedAsMissed)
+        }
+    }
+
+    @Test
+    fun `a phone that is always too slow still counts what it missed`() {
+        class Frame(override val timeUs: Double, override val intervalUs: Double = 1e6 / 60) : TimedFrame
+
+        for (seed in 1L..5) {
+            val random = Random(seed)
+            val clock = SteadyClock()
+            val pacer = Pacer<Frame>(clock, 1e9 / 120)
+            clock.start()
+            var refresh = 0
+            var missed = 0
+            while (refresh < 7200) {
+                // One good second, then every call comes 2 or 3 refreshes after the last one.
+                val steps = if (refresh < 120) 1 else 2 + random.nextInt(2)
+                refresh += steps
+                val ns = (refresh * 1e9 / 120).toLong()
+                clock.report(ns / 1000.0, ns)
+                pacer.refresh(ns, List(3) { Frame((floor(ns / 1e9 * 60) + it) * 1e6 / 60) })
+                // The spacing itself may be taken for a slower one in between. Then nothing counts as missed.
+                if (1e9 / pacer.refreshPeriodNs > 110) missed += steps - 1
+            }
+            assertTrue("seed $seed: ${pacer.missed} of $missed", pacer.missed > 300 && pacer.missed >= 0.9 * missed)
         }
     }
 

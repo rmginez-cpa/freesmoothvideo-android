@@ -71,6 +71,7 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
     var missed = 0
         private set
     private var skipped = 0
+    private var irregular = 0
 
     /** After a seek. */
     fun jump() {
@@ -89,15 +90,14 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
         if (targetNs - screen.at > 250e6) {
             screen.jump()
             skipped = 0
+            irregular = 0
         }
         val steps = screen.add(targetNs.toDouble())
         if (steps == 0L) return null
-        // If this goes on without a regular one, the screen has become slower and nothing was missed.
-        if (held || !screen.even) {
-            skipped = 0
-        } else if (steps > 1) {
-            skipped += steps.toInt() - 1
-        } else {
+        // Perhaps the screen has become slower and nothing was missed. The grid knows after 12 calls.
+        irregular = if (held || !screen.even || steps == 1L) 0 else irregular + 1
+        if (held || !screen.even) skipped = 0 else skipped += steps.toInt() - 1
+        if (irregular == 0 || irregular > 12) {
             missed += skipped
             skipped = 0
         }
