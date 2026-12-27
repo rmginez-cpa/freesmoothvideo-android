@@ -24,7 +24,7 @@ awk '/STATUS: test=/ { sub(/.*test=/, ""); test = $0 }
 if ! grep -q '^OK (' "$out/result.txt"; then
   grep -E 'Error|Exception|at com\.freesmoothvideo|INSTRUMENTATION_RESULT|Process crashed' "$out/result.txt" | uniq | head -60
   echo "--- the app's own log"
-  grep -E 'FreeSmoothVideo|ExoPlayerImplInternal|AndroidRuntime|>>> com\.freesmooth' "$out/logcat.txt" | tail -60
+  grep -vE ':  +at |\.\.\. [0-9]+ more' "$out/logcat.txt" | grep -E 'FreeSmoothVideo|ExoPlayerImplInternal|AndroidRuntime|>>> com\.freesmooth' | tail -60
   exit 1
 fi
 echo "Player test passed"

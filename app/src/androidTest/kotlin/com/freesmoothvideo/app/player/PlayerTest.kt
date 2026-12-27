@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
@@ -45,6 +46,7 @@ class PlayerTest {
 
     @After
     fun close() {
+        shell("settings put global animator_duration_scale 1")
         if (::scenario.isInitialized) scenario.close()
     }
 
@@ -58,7 +60,9 @@ class PlayerTest {
         assertEquals(640 to 360, on { player().videoSize.run { width to height } })
         assertTrue(on { status() }.startsWith(context.getString(R.string.player_smooth)))
         pauseAt(1500)
-        assertCorners(picture(), Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW)
+        val picture = picture()
+        assertCorners(picture, Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW)
+        assertTrue("Grey is ${picture.at(0.5f, 0.1f).toHex()}", distance(picture.at(0.5f, 0.1f), Color.rgb(128, 128, 128)) <= 4)
     }
 
     @Test
@@ -76,7 +80,8 @@ class PlayerTest {
             for (y in 1..9) for (x in 1..15) {
                 val a = smooth.at(x / 16f, y / 10f)
                 val b = normal.at(x / 16f, y / 10f)
-                assertTrue("$video at $x, $y: ${a.toHex()} is not ${b.toHex()}", distance(a, b) <= 8)
+                // Generous, because the emulator's own way of showing video gets colours a bit wrong.
+                assertTrue("$video at $x, $y: ${a.toHex()} is not ${b.toHex()}", distance(a, b) <= EMULATOR_COLOURS)
             }
             scenario.close()
         }
@@ -90,6 +95,22 @@ class PlayerTest {
         assertEquals(360 to 640, on { player().videoSize.run { width to height } })
         val view = on { playerView.videoSurfaceView!!.run { width.toFloat() / height } }
         assertEquals(360f / 640, view, 0.02f)
+    }
+
+    @Test
+    fun controlsComeAndGo() {
+        for (scale in listOf("1", "0")) {
+            shell("settings put global animator_duration_scale $scale")
+            open("30fps.mp4")
+            waitForPictures(3)
+            waitFor("the controls to go") { !playerView.isControllerFullyVisible && !findViewById<View>(R.id.header).isShown }
+            on { playerView.performClick() }
+            waitFor("the controls to come") { playerView.isControllerFullyVisible && findViewById<View>(R.id.header).isShown }
+            val button = on { playerView.findViewById<View>(androidx.media3.ui.R.id.exo_center_controls).run { isShown to alpha } }
+            assertEquals("animation scale $scale", true to 1f, button)
+            waitFor("the controls to go again") { !playerView.isControllerFullyVisible }
+            scenario.close()
+        }
     }
 
     // Moving around
@@ -281,7 +302,7 @@ class PlayerTest {
         val position = on { player().currentPosition }
         waitFor("playback to go on") { player().currentPosition > position + 300 }
         pauseAt(1500)
-        assertCorners(picture(), Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW)
+        assertCorners(picture(), Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW, EMULATOR_COLOURS)
     }
 
     @Test
@@ -294,6 +315,9 @@ class PlayerTest {
     }
 
     // Helpers
+
+    private fun shell(command: String) =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
 
     private fun file(name: String): Uri {
         val copy = File(context.cacheDir, name)
@@ -374,13 +398,14 @@ class PlayerTest {
         abs(Color.red(a) - Color.red(b)), abs(Color.green(a) - Color.green(b)), abs(Color.blue(a) - Color.blue(b)),
     )
 
-    private fun assertCorners(picture: Bitmap, topLeft: Int, topRight: Int, bottomLeft: Int, bottomRight: Int) {
+    private fun assertCorners(picture: Bitmap, topLeft: Int, topRight: Int, bottomLeft: Int, bottomRight: Int, tolerance: Int = 12) {
         val found = listOf(picture.at(0.1f, 0.1f), picture.at(0.9f, 0.1f), picture.at(0.1f, 0.9f), picture.at(0.9f, 0.9f))
         val wanted = listOf(topLeft, topRight, bottomLeft, bottomRight)
-        assertTrue("Corners are ${found.map { it.toHex() }}", found.zip(wanted).all { (a, b) -> distance(a, b) < 30 })
+        assertTrue("Corners are ${found.map { it.toHex() }}", found.zip(wanted).all { (a, b) -> distance(a, b) <= tolerance })
     }
 
     private companion object {
         const val TIMEOUT_S = 60L
+        const val EMULATOR_COLOURS = 45
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Makes the small videos that PlayerTest plays. They are drawn by ffmpeg, so nobody owns them.
 # Each corner has its own colour, which shows a flipped or turned picture at once.
-# Usage: tools/make-test-videos.sh   (needs ffmpeg with x264 and x265)
+# Usage: tools/make-test-videos.sh   (needs ffmpeg with x264 and libaom)
 set -euo pipefail
 out=$(realpath "$(dirname "$0")/..")/app/src/androidTest/assets
 mkdir -p "$out"
@@ -21,7 +21,8 @@ pq=(-colorspace bt2020nc -color_primaries bt2020 -color_trc smpte2084)
 make 30fps.mp4 640x360 30 12 "${sdr[@]}"
 make small.mp4 480x270 25 3 "${sdr[@]}"
 make 60fps.mkv 640x360 60 6 "${sdr[@]}"
-make hdr.mkv 640x360 30 4 -c:v libx265 -crf 28 -pix_fmt yuv420p10le "${pq[@]}" -x265-params log-level=error
+# AV1, because the emulator cannot decode 10-bit HEVC.
+make hdr.mkv 640x360 30 4 -c:v libaom-av1 -cpu-used 6 -crf 40 -b:v 0 -pix_fmt yuv420p10le "${pq[@]}"
 # Says it is HDR only inside the video stream: the container's colour block gets an unknown name.
 make hidden-hdr.mkv 640x360 30 4 -c:v libx264 -crf 28 -pix_fmt yuv420p "${pq[@]}"
 python3 - "$out/hidden-hdr.mkv" <<'P'

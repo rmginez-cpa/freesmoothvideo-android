@@ -2,6 +2,7 @@
 
 package com.freesmoothvideo.app.player
 
+import android.animation.ValueAnimator
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -89,6 +90,8 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
 
     override fun onStart() {
         super.onStart()
+        // With animations off in the phone's settings, Media3's animated controls get stuck.
+        playerView.setControllerAnimationEnabled(ValueAnimator.areAnimatorsEnabled())
         if (!isFinishing) open(intent.data ?: return)
     }
 
