@@ -223,7 +223,7 @@ internal class VideoStage(
         if (waiting) showDue(targetNs)
         // Also called without pictures, because it measures the screen.
         val picture = pacer.refresh(targetNs, if (waiting) emptyList() else ledger.choice())
-        log.refresh(pacer.refreshPeriodNs, picture, lastTickNs)
+        log.refresh(pacer.refreshPeriodNs, pacer.missed, picture, lastTickNs)
         feedback?.poll(log::shown)
         if (picture == null || !ledger.show(picture.real, picture.from)) return
         lastPickNs = lastTickNs
@@ -247,7 +247,8 @@ internal class VideoStage(
         if (!egl.hasWindow) return
         val (width, height) = egl.windowSize()
         ring.draw(frame.slot, width, height)
-        feedback?.beforeSwap(log.sent(frame, atNs))
+        // Drawing the same picture again, for a window of another size, is not a new one.
+        if (frame !== lastDrawn) feedback?.beforeSwap(log.sent(frame, atNs))
         // A little early, so that rounding cannot push it to the next refresh.
         if (!egl.swap(atNs - (0.5 * pacer.refreshPeriodNs).coerceAtMost(MAX_EARLY_NS).toLong())) {
             closeWindow()

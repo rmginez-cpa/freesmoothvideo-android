@@ -2,7 +2,6 @@ package com.freesmoothvideo.app.probe
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -193,7 +192,6 @@ class ProbeActivity : ComponentActivity(), SurfaceHolder.Callback {
         return (if (mode == Mode.FULL) "Full test" else "Quick test") + ", " + time
     }
 
-    /** Model and screen facts only, nothing that identifies the owner. */
     private fun copy(text: String) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(getString(R.string.probe_report_subject), text))
         // Newer versions of Android show their own message.

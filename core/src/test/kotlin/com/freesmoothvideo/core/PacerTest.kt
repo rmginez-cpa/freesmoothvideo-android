@@ -98,6 +98,17 @@ class PacerTest {
     }
 
     @Test
+    fun `a frame in the middle between two refreshes does not go to and fro`() {
+        // Every second frame of 24 fps falls there while screen and sound drift past each other.
+        for (seed in 1..6) for (ppm in listOf(100.0, -100.0)) {
+            val case = Case("24", 60.0, seed = seed)
+            val world = case.played(60_000.0, ppm, Noise(refreshMs = 1.0, missed = 0.0))
+            val same = world.holdsInTurn(START + 3000).count { (a, b) -> a == b }
+            assertTrue("$case: $same times the same twice", same <= 2)
+        }
+    }
+
+    @Test
     fun `60 pictures per second skip refreshes only where the screen is twice as fast`() {
         for ((hz, expected) in listOf(59.94 to 1, 60.0 to 1, 90.0 to 1, 120.0 to 2)) for (video in EVEN) {
             val case = Case(video, hz, 60.0)
@@ -216,6 +227,44 @@ class PacerTest {
         val first = shown.first { it > last }
         // One step is 10 ms, or up to 12 while it closes a distance to the sound.
         assertTrue("from $last to $first ms", first - last in 0.0..12.0)
+    }
+
+    @Test
+    fun `an early pause does not freeze the picture afterwards`() {
+        for (hint in listOf(60.0, 120.0)) for (playMs in listOf(100, 200, 500)) for (offMs in 0..16 step 2) {
+            class Frame(override val timeUs: Double, override val intervalUs: Double = 0.0) : TimedFrame
+
+            val clock = SteadyClock()
+            val pacer = Pacer<Frame>(clock, 1e9 / hint)
+            val frames = List(100) { Frame(it * 40_000.0) }
+            var shown = 0
+            fun play(fromMs: Double, positionMs: Double, forMs: Int) {
+                clock.start()
+                for (n in 0..forMs * 60 / 1000) {
+                    val ns = ((fromMs + n * 1000 / 60.0) * 1e6).toLong()
+                    clock.report((positionMs + n * 1000 / 60.0) * 1000, ns)
+                    if (pacer.refresh(ns + 33_333_333, frames) != null) shown++
+                }
+                clock.stop(((fromMs + forMs) * 1e6).toLong())
+            }
+            play(0.0, 0.0, playMs)
+            shown = 0
+            play(20_000.0 + offMs, playMs.toDouble(), 200)
+            assertTrue("hint $hint, $playMs ms, $offMs ms off: only $shown of 13", shown >= 10)
+            assertTrue("${pacer.missed} missed", pacer.missed == 0)
+        }
+    }
+
+    @Test
+    fun `counts the refreshes nobody told it about`() {
+        val world = Case("30", 120.0).played(20_000.0, noise = Noise(missed = 0.05))
+        // It counts from the moment it knows the spacing, about 24 refreshes after the start.
+        val first = world.shown.first().refresh
+        val last = world.shown.last().refresh
+        val most = world.missed.count { it in first..last }
+        val least = world.missed.count { it in first + 40..last }
+        assertTrue("$least", least > 50)
+        assertTrue("${world.countedAsMissed}, not $least to $most", world.countedAsMissed in least..most)
     }
 
     @Test

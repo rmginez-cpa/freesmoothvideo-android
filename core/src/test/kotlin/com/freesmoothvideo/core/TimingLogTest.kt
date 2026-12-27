@@ -24,7 +24,7 @@ class TimingLogTest {
         }
         repeat(pictures) { i ->
             val at = startNs + i * 4 * 8_333_333L
-            log.refresh(8_333_333.0, null, at)
+            log.refresh(8_333_333.0, 2, null, at)
             // Every tenth one comes a refresh late.
             log.shown(log.sent(Frame((at - startNs) / 1000.0 + aheadMs * 1000), at), at + if (i % 10 == 9) 8_333_333 else 0)
         }
@@ -34,18 +34,55 @@ class TimingLogTest {
     fun `tells how long pictures stayed and how late they were`() {
         play(1000, pictures = 101, aheadMs = 4)
         // Ten late ones, so ten long gaps and ten short ones after them.
-        assertEquals("Refreshes each picture stayed: 3: 10 times, 4: 80 times, 5: 10 times", line("Refreshes"))
+        assertEquals("Refreshes each picture stayed at 120 Hz, speed 1.0: 3: 10 times, 4: 80 times, 5: 10 times", line("Refreshes each"))
         assertTrue(line("Shown after"), "0.0 ms (99 % within 0.0 to 8.5, all within 0.0 to 8.3)" in line("Shown after"))
-        assertTrue(line("Picture ahead"), "4.0 ms" in line("Picture ahead"))
+        assertTrue(line("Picture ahead"), "sound: 4.0 ms (" in line("Picture ahead"))
         assertTrue(line("Time between"), "10.0 ms (99 % within 10.0 to 10.0" in line("Time between"))
-        assertEquals("Screen (seconds since the start): 0.0 120.0 Hz", line("Screen"))
+        assertEquals("Screen (seconds since the start): 0.0 called at 120.0 Hz", line("Screen"))
+        assertEquals("Refreshes we missed: 2 of 103", line("Refreshes we"))
+        assertTrue(line("Position reports"), "clock: 0.0 ms (99 % within 0.0 to 0.0" in line("Position reports"))
     }
 
     @Test
     fun `a pause is not a picture that stayed too long`() {
         play(1000, pictures = 5)
         play(90_000, pictures = 5)
-        assertEquals("Refreshes each picture stayed: 4: 8 times", line("Refreshes"))
+        assertEquals("Refreshes each picture stayed at 120 Hz, speed 1.0: 4: 8 times", line("Refreshes each"))
+    }
+
+    @Test
+    fun `different screens and speeds are counted apart`() {
+        clock.start()
+        for ((run, hz) in listOf(120, 60, 120).withIndex()) {
+            val speed = if (run == 2) 2.0 else 1.0
+            log.start("start", speed, run * 10_000_000_000L)
+            for (n in 0L..9) {
+                val at = run * 10_000_000_000L + n * 33_333_333
+                log.refresh(1e9 / hz, 0, null, at)
+                log.shown(log.sent(Frame(0.0), at), at)
+            }
+        }
+        assertEquals(
+            listOf("120 Hz, speed 1.0: 4: 9 times", "60 Hz, speed 1.0: 2: 9 times", "120 Hz, speed 2.0: 4: 9 times"),
+            log.lines().filter { it.startsWith("Refreshes each") }.map { it.substringAfter("stayed at ") },
+        )
+    }
+
+    @Test
+    fun `says why frames did not last a whole number of refreshes`() {
+        fun picture(lock: Lock) = Picture(0, 0, null, 0f, 0.0, lock, false)
+        repeat(3) { log.refresh(1e9 / 120, 0, picture(Lock.LOCKED), it.toLong()) }
+        log.refresh(1e9 / 120, 0, picture(Lock.FRAMES_UNEVEN), 9)
+        assertTrue(line("Whole"), "locked 75 %" in line("Whole") && "frames_uneven 25 %" in line("Whole"))
+    }
+
+    @Test
+    fun `a clock that is not known yet does no harm`() {
+        clock.start()
+        log.start("start", 1.0, 0)
+        log.position(5.0, 0)
+        repeat(3) { log.shown(log.sent(Frame(0.0), 0), it.toLong()) }
+        assertTrue(line("Picture ahead").endsWith("unknown"))
     }
 
     @Test
@@ -63,10 +100,11 @@ class TimingLogTest {
     fun `notes changes of the screen and pictures nobody saw`() {
         log.start("start", 1.0, 1_000_000_000)
         log.asked(60f, 1_000_000_000)
-        for (i in 0L..9) log.refresh(1e9 / 120, null, 1_100_000_000 + i)
-        log.refresh(1e9 / 60, null, 2_500_000_000)
+        log.mode(120f, 1_050_000_000)
+        for (i in 0L..9) log.refresh(1e9 / 120, 0, null, 1_100_000_000 + i)
+        log.refresh(1e9 / 60, 0, null, 2_500_000_000)
         log.shown(log.sent(Frame(0.0), 0), null)
-        assertEquals("Screen (seconds since the start): 0.0 asked for 60, 0.1 120.0 Hz, 1.5 60.0 Hz", line("Screen"))
+        assertEquals("Screen (seconds since the start): 0.0 asked for 60, 0.1 screen at 120, 0.1 called at 120.0 Hz, 1.5 called at 60.0 Hz", line("Screen"))
         assertEquals("Pictures the system replaced before showing them: 1", line("Pictures"))
         assertEquals("This phone does not say when pictures were really shown", line("This phone"))
     }

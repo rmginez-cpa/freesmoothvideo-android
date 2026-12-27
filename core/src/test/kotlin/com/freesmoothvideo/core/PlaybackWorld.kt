@@ -64,6 +64,7 @@ internal class PlaybackWorld(
     var now = 0.0
         private set
     var decoderStalls = false
+    val countedAsMissed get() = pacer.missed
 
     private var position = 0.0
     private val random = Random(seed)

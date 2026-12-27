@@ -11,7 +11,12 @@ import kotlin.math.roundToLong
  */
 class TimingLog(private val clock: SteadyClock) {
     /** A picture on its way to the screen. */
-    class Sent internal constructor(internal val run: Int, internal val mediaUs: Double, internal val targetNs: Long)
+    class Sent internal constructor(
+        internal val run: Int, internal val conditions: Conditions, internal val mediaUs: Double, internal val targetNs: Long,
+    )
+
+    /** What decides how long a picture should stay. */
+    internal data class Conditions(val hz: Int, val speed: Double)
 
     /** What the player's position did after a start, compared with a perfect clock. */
     private class Trace(val reason: String, val startNs: Long, val speed: Double) {
@@ -19,17 +24,21 @@ class TimingLog(private val clock: SteadyClock) {
         val points = ArrayList<Pair<Long, Long>>()
     }
 
-    private val holds = sortedMapOf<Int, Int>()
+    private val holds = LinkedHashMap<Conditions, MutableMap<Int, Int>>()
     private val lateMs = Spread()
     private val soundMs = Spread()
     private val reportGapMs = Spread()
+    private val reportMs = Spread()
     private val traces = ArrayDeque<Trace>()
     private val screen = ArrayDeque<String>()
     private var beganNs = 0L
     private var run = 0
+    private var speed = 1.0
     private var hz = 0.0
-    private var paced = 0
-    private var locked = 0
+    private var modeHz = 0f
+    private var refreshes = 0
+    private var missed = 0
+    private val locks = IntArray(Lock.entries.size)
     private var replaced = 0
     private var known = 0
     private var lastShown: Sent? = null
@@ -41,6 +50,7 @@ class TimingLog(private val clock: SteadyClock) {
     fun start(reason: String, speed: Double, nowNs: Long) {
         if (beganNs == 0L) beganNs = nowNs
         run++
+        this.speed = speed
         lastReportNs = 0
         traces.addLast(Trace(reason, nowNs, speed))
         if (traces.size > 4) traces.removeFirst()
@@ -51,6 +61,8 @@ class TimingLog(private val clock: SteadyClock) {
     fun position(positionUs: Double, atNs: Long) {
         if (lastReportNs != 0L) reportGapMs.add((atNs - lastReportNs) / 1e6)
         lastReportNs = atNs
+        val expectedUs = clock.mediaUsAt(atNs)
+        if (clock.moving && !expectedUs.isNaN()) reportMs.add((positionUs - expectedUs) / 1000)
         val trace = traces.lastOrNull() ?: return
         if (trace.firstUs.isNaN()) trace.firstUs = positionUs
         val ms = (atNs - trace.startNs) / 1_000_000
@@ -62,22 +74,33 @@ class TimingLog(private val clock: SteadyClock) {
     @Synchronized
     fun asked(rate: Float, nowNs: Long) = note(if (rate == 0f) "no wish" else "asked for ${rate.roundToInt()}", nowNs)
 
-    /** Call on every refresh. */
+    /** What the system says about the screen. It can call us less often than that. */
     @Synchronized
-    fun refresh(periodNs: Double, picture: Picture<*>?, nowNs: Long) {
+    fun mode(hz: Float, nowNs: Long) {
+        if (hz == modeHz) return
+        modeHz = hz
+        note("screen at ${hz.roundToInt()}", nowNs)
+    }
+
+    /**
+     * Call on every refresh.
+     * @param missed how many we missed so far
+     */
+    @Synchronized
+    fun refresh(periodNs: Double, missed: Int, picture: Picture<*>?, nowNs: Long) {
         val now = 1e9 / periodNs
         if (abs(now / hz - 1) > 0.03 || hz == 0.0) {
             hz = now
-            note("%.1f Hz".format(Locale.US, now), nowNs)
+            note("called at %.1f Hz".format(Locale.US, now), nowNs)
         }
-        if (picture == null) return
-        paced++
-        if (picture.locked) locked++
+        refreshes++
+        this.missed = missed
+        if (picture != null) locks[picture.lock.ordinal]++
     }
 
     /** A picture leaves for the screen. */
     @Synchronized
-    fun sent(frame: TimedFrame, targetNs: Long) = Sent(run, frame.timeUs, targetNs)
+    fun sent(frame: TimedFrame, targetNs: Long) = Sent(run, Conditions(hz.roundToInt(), speed), frame.timeUs, targetNs)
 
     /** It was really shown at [timeNs], or never if that is null. */
     @Synchronized
@@ -90,9 +113,11 @@ class TimingLog(private val clock: SteadyClock) {
         val before = lastShown
         if (picture.run == run && before?.run == run) {
             val refreshes = ((timeNs - lastShownNs) * hz / 1e9).roundToInt()
-            holds.merge(refreshes, 1, Int::plus)
+            holds.getOrPut(picture.conditions, ::sortedMapOf).merge(refreshes, 1, Int::plus)
             lateMs.add((timeNs - picture.targetNs) / 1e6)
-            if (clock.moving) soundMs.add((picture.mediaUs - clock.mediaUsAt(timeNs)) / 1000 / clock.speed)
+            // Read once: the player may stop the clock at any moment.
+            val soundUs = clock.mediaUsAt(timeNs)
+            if (clock.moving && !soundUs.isNaN()) soundMs.add((picture.mediaUs - soundUs) / 1000 / clock.speed)
         }
         lastShown = picture
         lastShownNs = timeNs
@@ -102,16 +127,21 @@ class TimingLog(private val clock: SteadyClock) {
     @Synchronized
     fun lines(): List<String> = buildList {
         add("Screen (seconds since the start): " + screen.joinToString())
-        if (paced > 0) add("Whole number of refreshes per frame: ${100L * locked / paced} % of the time")
+        add("Refreshes we missed: $missed of ${missed + refreshes}")
+        val paced = locks.sum()
+        if (paced > 0) add("Whole number of refreshes per frame: " + Lock.entries.joinToString { "${it.name.lowercase()} ${100L * locks[it.ordinal] / paced} %" })
         if (known == 0) {
             add("This phone does not say when pictures were really shown")
         } else {
-            add("Refreshes each picture stayed: " + holds.entries.joinToString { (refreshes, times) -> "$refreshes: $times times" })
+            for ((at, counts) in holds) {
+                add("Refreshes each picture stayed at ${at.hz} Hz, speed ${at.speed}: " + counts.entries.joinToString { (refreshes, times) -> "$refreshes: $times times" })
+            }
             add("Shown after the planned time: $lateMs")
             add("Picture ahead of the sound: $soundMs")
         }
-        add("Pictures the system replaced before showing them: $replaced")
+        if (known + replaced > 0) add("Pictures the system replaced before showing them: $replaced")
         add("Time between position reports: $reportGapMs")
+        add("Position reports ahead of our clock: $reportMs")
         for (trace in traces) add("Position after ${trace.reason} (ms: ms ahead): " + trace.points.joinToString(" ") { (at, ahead) -> "$at:$ahead" })
     }
 

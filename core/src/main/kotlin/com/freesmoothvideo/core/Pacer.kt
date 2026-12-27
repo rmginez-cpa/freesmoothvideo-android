@@ -16,6 +16,9 @@ interface TimedFrame {
     val intervalUs: Double
 }
 
+/** Whether the screen shows every frame for the same whole number of refreshes, and if not, why. */
+enum class Lock { LOCKED, CLOCK_UNSETTLED, SCREEN_UNEVEN, FRAMES_UNEVEN, RATE_DOES_NOT_FIT }
+
 /** What belongs on screen at one refresh. */
 class Picture<F>(
     /** The real frame to show when nothing is computed. */
@@ -26,11 +29,12 @@ class Picture<F>(
     val t: Float,
     /** The same as a media time. */
     val mediaUs: Double,
-    /** The screen shows every frame for the same whole number of refreshes. */
-    val locked: Boolean,
+    val lock: Lock,
     /** The picture is moving back to where the sound is. */
     val gliding: Boolean,
-)
+) {
+    val locked get() = lock == Lock.LOCKED
+}
 
 /**
  * Decides what belongs on each screen refresh. For one thread, apart from the clock.
@@ -53,7 +57,8 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
     private var held = true
 
     // In a lock the goal only stops at whole cells
-    private var locked = false
+    private var lock = Lock.CLOCK_UNSETTLED
+    private val locked get() = lock == Lock.LOCKED
     private var cell = 0.0
 
     private var lastReal: F? = null
@@ -62,11 +67,15 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
     /** The measured time between two refreshes. */
     val refreshPeriodNs get() = screen.step
 
+    /** Refreshes that went by without a call during playback, once their spacing is known. */
+    var missed = 0
+        private set
+
     /** After a seek. */
     fun jump() {
         playhead = Double.NaN
         lastReal = null
-        locked = false
+        lock = Lock.CLOCK_UNSETTLED
     }
 
     /**
@@ -75,8 +84,11 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
      * @return null to leave the picture as it is
      */
     fun refresh(targetNs: Long, frames: List<F>): Picture<F>? {
+        // Nobody calls during a pause. That says nothing about the time between two refreshes.
+        if (targetNs - screen.at > 250e6) screen.jump()
         val steps = screen.add(targetNs.toDouble())
         if (steps == 0L) return null
+        if (!held && screen.even) missed += steps.toInt() - 1
         refreshes += steps
         val perPicture = if (targetRate == 0.0) 1 else max(1, floor(1e9 / targetRate / screen.step + 0.1).toInt())
         // After a missed refresh, wait for the next regular one.
@@ -84,7 +96,7 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
         val now = clock.mediaUsAt(screen.at.toLong())
         if (!clock.moving || now.isNaN() || frames.isEmpty()) {
             held = true
-            locked = false
+            lock = Lock.CLOCK_UNSETTLED
             return null
         }
         refreshes = 0
@@ -112,7 +124,13 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
         val perFrame = near.intervalUs / refresh
         val whole = perFrame.roundToInt()
         val wasLocked = locked
-        locked = clock.settled && screen.even && whole >= 1 && abs(perFrame / whole - 1) < if (wasLocked) 0.0075 else 0.005
+        lock = when {
+            !clock.settled -> Lock.CLOCK_UNSETTLED
+            !screen.even -> Lock.SCREEN_UNEVEN
+            near.intervalUs == 0.0 -> Lock.FRAMES_UNEVEN
+            whole >= 1 && abs(perFrame / whole - 1) < (if (wasLocked) 0.0075 else 0.005) -> Lock.LOCKED
+            else -> Lock.RATE_DOES_NOT_FIT
+        }
         cell = (if (locked) gcd(perPicture, whole) else perPicture) * refresh
 
         val before = goal
@@ -161,7 +179,7 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
             if (locked) side = 0.0 else if (early > 0.4) side = 0.05 else if (early < -0.4) side = -0.05
         }
         lastReal = real
-        return Picture(real, from, to, t.toFloat(), playhead, locked, distance != 0.0)
+        return Picture(real, from, to, t.toFloat(), playhead, lock, distance != 0.0)
     }
 
     private tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)

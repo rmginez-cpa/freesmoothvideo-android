@@ -21,7 +21,7 @@ import com.freesmoothvideo.core.PictureSize
 
 /** Puts the smoothing renderer in front of the normal one, which takes whatever it refuses. */
 class SmoothRenderersFactory(private val context: Context, private val router: SmoothRouter) : DefaultRenderersFactory(context) {
-    /** The sink of the player that was built last. For tests. */
+    /** The sink of the player that was built last. For the timing report and tests. */
     internal var sink: SmoothSink? = null
         private set
 

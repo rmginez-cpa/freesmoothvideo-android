@@ -48,8 +48,9 @@ class VsyncSource(private val display: Display) {
                 val period = if (times.size > 1) (times.last() - times.first()).toDouble() / (times.size - 1) else periodNs
                 val wanted = start + 1.75 * period
                 // Take a real refresh time from the system where it offers one far enough ahead
-                // that also leaves the GPU at least one refresh to finish.
-                val target = timelines.firstOrNull { it.expectedPresentationTimeNanos >= wanted && it.deadlineNanos >= start + period }
+                // that also leaves the GPU about one refresh to finish. The first deadline is often
+                // exactly that far away, and the measured period varies a little around it.
+                val target = timelines.firstOrNull { it.expectedPresentationTimeNanos >= wanted && it.deadlineNanos >= start + 0.95 * period }
                     ?.expectedPresentationTimeNanos
                     ?: times.last().let { last ->
                         last + (ceil((wanted - last) / period).coerceAtLeast(0.0) * period).toLong()

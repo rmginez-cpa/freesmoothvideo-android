@@ -272,3 +272,14 @@ The emulator dropped 80-90% of frames, so it can never judge smoothness.
 - The player test runs in CI, which has hardware acceleration. A local emulator without it is too slow for the full list.
 - To look at on the phone: if its decoder pads the picture (1088 rows for 1080), Android may cut off a row or two and stretch the rest a little. Media3 corrects that in its own GPU path, and `FrameRing` should too if the phone shows it.
 - The emulator's own video decoder does not announce a size change, so that one test uses Android's software decoder.
+
+**M3**
+- The timing design was chosen from simulations of several candidates. It has four parts: the even spacing behind noisy refresh and frame times (`EvenGrid`), a steady clock behind the player's position reports (`SteadyClock`), one evenly moving playhead (`Pacer`), and the refresh rate we ask for (`ScreenRates`, `RateWish`).
+- In locked mode the playhead stops at even places between two frames. When it is off it glides there instead of jumping: one place takes about a second.
+- We ask for the lowest rate from 59 Hz up that every frame fits evenly, otherwise for the highest up to 120. So 30 fps gets 60 Hz and 24 fps gets 120 Hz. A change of mind waits 2 s before going up and 30 s before going down, because every switch can cost a picture.
+- The rate is requested on the surface, only on Android 11 and later, and only if the switch is seamless. Media3's idle normal renderer resets each new surface first, so we ask from `SmoothSink.render()`. The wish ends after 2 s of pause, at the end, and before the surface goes to another owner.
+- Measured refresh times are used, not the rate the system states. The two differ a little, and the system can call us less often than the screen refreshes.
+- The player still shows real frames only. The place between two frames is already worked out for M4.
+- The player has a "Timing report" button: refresh rate, missed refreshes, how long each picture stayed, picture against sound, and the clock's start. It holds nothing about the video's name or the owner.
+- To look at on the phone: whether 120 Hz is granted, how evenly present times come, and how the position moves in the first second, with the speaker and with Bluetooth. The simulations assume values for these.
+- With an error of 5 ms on every single position report the clock would be up to 4 ms off. The report shows whether phones do that.

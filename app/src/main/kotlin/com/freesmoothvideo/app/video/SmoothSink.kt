@@ -61,6 +61,7 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
     private var joinUntilMs = C.TIME_UNSET
     private var joinCatchesUp = false
     private var stoppedMs = 0L
+    private var startReason = "start"
 
     /** The size of the picture on screen. */
     val shownSize: PictureSize? get() = ledger.current?.size
@@ -83,6 +84,7 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
         clock.stop(System.nanoTime())
         clock.jump()
         refreshRate.clear()
+        startReason = "start"
         ledger.clear()
         meter.reset()
     }
@@ -233,7 +235,7 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
     private fun askForRefreshRate() {
         if (clock.started) {
             val rate = meter.rate ?: format.frameRate.takeIf { it > 0 } ?: return
-            refreshRate.update(rate.toDouble() * speed)
+            refreshRate.update(rate.toDouble(), speed.toDouble())
         } else if (SystemClock.elapsedRealtime() - stoppedMs > PAUSE_MS) {
             refreshRate.clear()
         }
@@ -241,7 +243,8 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
 
     override fun startRendering() {
         clock.start()
-        log.start("start", speed.toDouble(), System.nanoTime())
+        log.start(startReason, speed.toDouble(), System.nanoTime())
+        startReason = "resume"
         stage.nudge()
     }
 
@@ -268,13 +271,21 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
             joinUntilMs = C.TIME_UNSET
             clock.jump()
             if (clock.started) log.start("seek", speed.toDouble(), System.nanoTime())
+            // Usually the player stops first and starts again after the seek.
+            else if (startReason != "start") startReason = "seek"
         }
     }
 
     // Can come more than once, and even before the first picture.
     override fun signalEndOfCurrentInputStream() = ledger.end()
     override fun signalEndOfInput() = ledger.end()
-    override fun isEnded() = ledger.isEnded
+    override fun isEnded(): Boolean {
+        val ended = ledger.isEnded
+        // After a seek to the end the player may neither start nor stop us again.
+        if (ended && !clock.started) refreshRate.clear()
+        return ended
+    }
+
 
     override fun redraw() = stage.redraw()
     override fun release() = stage.release()
