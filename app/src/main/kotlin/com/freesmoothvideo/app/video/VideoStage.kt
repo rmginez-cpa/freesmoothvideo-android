@@ -75,6 +75,7 @@ internal class VideoStage(
     private var failed = false
     private var announceFirst = false
     private var lastDrawn: FrameLedger.Frame? = null
+    private var lastSent: TimingLog.Sent? = null
     private var lastTickNs = 0L
     private var windowsLost = 0
 
@@ -248,7 +249,9 @@ internal class VideoStage(
         val (width, height) = egl.windowSize()
         ring.draw(frame.slot, width, height)
         // Drawing the same picture again, for a window of another size, is not a new one.
-        if (frame !== lastDrawn) feedback?.beforeSwap(log.sent(frame, atNs))
+        val sent = lastSent?.takeIf { frame === lastDrawn } ?: log.sent(frame, atNs)
+        lastSent = sent
+        feedback?.beforeSwap(sent)
         // A little early, so that rounding cannot push it to the next refresh.
         if (!egl.swap(atNs - (0.5 * pacer.refreshPeriodNs).coerceAtMost(MAX_EARLY_NS).toLong())) {
             closeWindow()

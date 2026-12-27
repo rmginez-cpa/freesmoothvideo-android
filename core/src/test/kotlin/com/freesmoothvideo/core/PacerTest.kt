@@ -268,6 +268,16 @@ class PacerTest {
     }
 
     @Test
+    fun `a screen that becomes slower has not missed anything`() {
+        for ((from, to) in listOf(120.0 to 60.0, 120.0 to 40.0, 60.0 to 120.0)) {
+            val world = Case("24", from).played(3000.0, noise = Noise(missed = 0.0))
+            world.changeScreen(to)
+            world.play(3000.0)
+            assertEquals("$from to $to", 0, world.countedAsMissed)
+        }
+    }
+
+    @Test
     fun `the picture finds the sound after a start or a seek`() {
         for (sound in Sound.entries) for (case in cases(EVEN, seeds = 3)) {
             val world = case.world(40_000.0)

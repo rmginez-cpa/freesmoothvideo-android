@@ -16,24 +16,32 @@ class PresentFeedback<T>(display: EGLDisplay, surface: EGLSurface) {
     /** False when the driver cannot tell; the other calls then do nothing. */
     val supported = enable(this.display, this.surface)
 
-    /** Call right before each swap. */
+    /** Call right before each swap, with the same object if the same picture is drawn again. */
     fun beforeSwap(picture: T) {
         if (!supported) return
         val id = nextFrameId(display, surface)
         if (id >= 0) pending.addLast(id to picture)
     }
 
-    /** Hands over the times that have become known, oldest first; null for a picture the system dropped. */
+    /**
+     * Hands over the times that have become known, oldest first; null for a picture the system dropped.
+     * If the same picture is still on its way a second time, it is not dropped yet.
+     */
     fun poll(onShown: (T, Long?) -> Unit) {
+        fun dropped(picture: T) {
+            if (pending.drop(1).none { it.second === picture }) onShown(picture, null)
+        }
         while (pending.isNotEmpty()) {
             val (id, picture) = pending.first()
             val time = presentTime(display, surface, id)
             if (time == PENDING) {
                 // The system keeps only a few frames; a much older one will never be answered.
                 if (pending.size <= MAX_PENDING) return
-                onShown(picture, null)
+                dropped(picture)
+            } else if (time > 0) {
+                onShown(picture, time)
             } else {
-                onShown(picture, time.takeIf { it > 0 })
+                dropped(picture)
             }
             pending.removeFirst()
         }

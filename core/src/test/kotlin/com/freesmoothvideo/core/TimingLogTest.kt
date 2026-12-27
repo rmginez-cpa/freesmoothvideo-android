@@ -55,6 +55,7 @@ class TimingLogTest {
         clock.start()
         for ((run, hz) in listOf(120, 60, 120).withIndex()) {
             val speed = if (run == 2) 2.0 else 1.0
+            clock.announceSpeed(speed, run * 10_000_000_000L)
             log.start("start", speed, run * 10_000_000_000L)
             for (n in 0L..9) {
                 val at = run * 10_000_000_000L + n * 33_333_333
@@ -66,6 +67,61 @@ class TimingLogTest {
             listOf("120 Hz, speed 1.0: 4: 9 times", "60 Hz, speed 1.0: 2: 9 times", "120 Hz, speed 2.0: 4: 9 times"),
             log.lines().filter { it.startsWith("Refreshes each") }.map { it.substringAfter("stayed at ") },
         )
+    }
+
+    @Test
+    fun `a new speed counts from when it is heard`() {
+        clock.start()
+        log.start("start", 1.0, 0)
+        log.refresh(1e9 / 60, 0, null, 0)
+        var positionUs = 0.0
+        for (ms in 0L until 4000 step 10) {
+            if (ms == 2000L) {
+                clock.announceSpeed(2.0, ms * 1_000_000)
+                log.start("speed", 2.0, ms * 1_000_000)
+            }
+            clock.report(positionUs, ms * 1_000_000)
+            // The sound that is already on its way still plays at the old speed.
+            val speed = if (ms < 2500) 1 else 2
+            positionUs += 10_000 * speed
+            // 25 fps, as it should be at each speed.
+            if (ms % (40 / speed) == 0L) log.shown(log.sent(Frame(positionUs), ms * 1_000_000), ms * 1_000_000)
+        }
+        val holds = log.lines().filter { it.startsWith("Refreshes each") }.map { it.substringAfter("stayed at ") }
+        assertEquals("$holds", 2, holds.size)
+        assertTrue("$holds", holds[0].startsWith("60 Hz, speed 1.0: ") && holds[1].startsWith("60 Hz, speed 2.0: 1: "))
+        // One or two pictures pass before the clock is sure.
+        assertTrue("$holds", holds[0].substringAfter("1.0: ").matches(Regex("(1: [12] times, )?2: [56]\\d times")))
+    }
+
+    @Test
+    fun `a picture under way while the screen changes is not counted at the wrong rate`() {
+        clock.start()
+        log.start("start", 1.0, 0)
+        // 30 fps on 120, 60 and 120 Hz. The times come two pictures later.
+        val sent = List(90) { n ->
+            val at = n * 33_333_333L
+            log.refresh(if (n in 30 until 60) 1e9 / 60 else 1e9 / 120, 0, null, at)
+            (log.sent(Frame(at / 1000.0), at) to at)
+        }
+        for ((picture, at) in sent) log.shown(picture, at)
+        val holds = log.lines().filter { it.startsWith("Refreshes each") }.map { it.substringAfter("stayed at ") }
+        assertEquals(listOf("120 Hz, speed 1.0: 4: 58 times", "60 Hz, speed 1.0: 2: 29 times"), holds)
+    }
+
+    @Test
+    fun `a picture that is drawn twice counts once`() {
+        clock.start()
+        log.start("start", 1.0, 0)
+        log.refresh(1e9 / 60, 0, null, 0)
+        val pictures = List(4) { log.sent(Frame(it * 33_333.0), it * 33_333_333L) }
+        for ((n, picture) in pictures.withIndex()) {
+            log.shown(picture, n * 33_333_333L)
+            if (n == 1) log.shown(picture, n * 33_333_333L + 16_666_667)
+            if (n == 2) log.shown(picture, null)
+        }
+        assertEquals("Refreshes each picture stayed at 60 Hz, speed 1.0: 2: 3 times", line("Refreshes each"))
+        assertEquals("Pictures the system replaced before showing them: 0", line("Pictures"))
     }
 
     @Test

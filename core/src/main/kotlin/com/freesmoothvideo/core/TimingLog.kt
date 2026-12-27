@@ -12,8 +12,10 @@ import kotlin.math.roundToLong
 class TimingLog(private val clock: SteadyClock) {
     /** A picture on its way to the screen. */
     class Sent internal constructor(
-        internal val run: Int, internal val conditions: Conditions, internal val mediaUs: Double, internal val targetNs: Long,
-    )
+        internal val run: Int, internal val hz: Double, internal val speed: Double, internal val mediaUs: Double, internal val targetNs: Long,
+    ) {
+        internal val conditions get() = Conditions(hz.roundToInt(), speed)
+    }
 
     /** What decides how long a picture should stay. */
     internal data class Conditions(val hz: Int, val speed: Double)
@@ -33,7 +35,6 @@ class TimingLog(private val clock: SteadyClock) {
     private val screen = ArrayDeque<String>()
     private var beganNs = 0L
     private var run = 0
-    private var speed = 1.0
     private var hz = 0.0
     private var modeHz = 0f
     private var refreshes = 0
@@ -50,7 +51,6 @@ class TimingLog(private val clock: SteadyClock) {
     fun start(reason: String, speed: Double, nowNs: Long) {
         if (beganNs == 0L) beganNs = nowNs
         run++
-        this.speed = speed
         lastReportNs = 0
         traces.addLast(Trace(reason, nowNs, speed))
         if (traces.size > 4) traces.removeFirst()
@@ -98,13 +98,14 @@ class TimingLog(private val clock: SteadyClock) {
         if (picture != null) locks[picture.lock.ordinal]++
     }
 
-    /** A picture leaves for the screen. */
+    /** A picture leaves for the screen. The clock knows since when a new speed is really heard. */
     @Synchronized
-    fun sent(frame: TimedFrame, targetNs: Long) = Sent(run, Conditions(hz.roundToInt(), speed), frame.timeUs, targetNs)
+    fun sent(frame: TimedFrame, targetNs: Long) = Sent(run, hz, clock.speed, frame.timeUs, targetNs)
 
-    /** It was really shown at [timeNs], or never if that is null. */
+    /** It was really shown at [timeNs], or never if that is null. A picture that was drawn twice counts once. */
     @Synchronized
     fun shown(picture: Sent, timeNs: Long?) {
+        if (picture === lastShown) return
         if (timeNs == null) {
             replaced++
             return
@@ -112,8 +113,11 @@ class TimingLog(private val clock: SteadyClock) {
         known++
         val before = lastShown
         if (picture.run == run && before?.run == run) {
-            val refreshes = ((timeNs - lastShownNs) * hz / 1e9).roundToInt()
-            holds.getOrPut(picture.conditions, ::sortedMapOf).merge(refreshes, 1, Int::plus)
+            // While the screen or the speed changes, the number means nothing.
+            if (picture.conditions == before.conditions) {
+                val refreshes = ((timeNs - lastShownNs) * picture.hz / 1e9).roundToInt()
+                holds.getOrPut(picture.conditions, ::sortedMapOf).merge(refreshes, 1, Int::plus)
+            }
             lateMs.add((timeNs - picture.targetNs) / 1e6)
             // Read once: the player may stop the clock at any moment.
             val soundUs = clock.mediaUsAt(timeNs)

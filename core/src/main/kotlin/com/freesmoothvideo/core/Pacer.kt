@@ -70,6 +70,7 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
     /** Refreshes that went by without a call during playback, once their spacing is known. */
     var missed = 0
         private set
+    private var skipped = 0
 
     /** After a seek. */
     fun jump() {
@@ -85,10 +86,21 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
      */
     fun refresh(targetNs: Long, frames: List<F>): Picture<F>? {
         // Nobody calls during a pause. That says nothing about the time between two refreshes.
-        if (targetNs - screen.at > 250e6) screen.jump()
+        if (targetNs - screen.at > 250e6) {
+            screen.jump()
+            skipped = 0
+        }
         val steps = screen.add(targetNs.toDouble())
         if (steps == 0L) return null
-        if (!held && screen.even) missed += steps.toInt() - 1
+        // If this goes on without a regular one, the screen has become slower and nothing was missed.
+        if (held || !screen.even) {
+            skipped = 0
+        } else if (steps > 1) {
+            skipped += steps.toInt() - 1
+        } else {
+            missed += skipped
+            skipped = 0
+        }
         refreshes += steps
         val perPicture = if (targetRate == 0.0) 1 else max(1, floor(1e9 / targetRate / screen.step + 0.1).toInt())
         // After a missed refresh, wait for the next regular one.
