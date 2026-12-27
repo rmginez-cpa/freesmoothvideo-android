@@ -6,6 +6,7 @@ import android.animation.ValueAnimator
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -27,13 +28,16 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.freesmoothvideo.app.R
@@ -66,6 +70,7 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
     private var positionMs = C.TIME_UNSET
     private var playWhenReady = true
     private var tracks: TrackSelectionParameters? = null
+    private var speed = PlaybackParameters.DEFAULT
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -126,7 +131,10 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         tracks?.let { player.trackSelectionParameters = it }
         player.addListener(this)
         playerView.player = player
-        player.setMediaItem(MediaItem.fromUri(video), positionMs)
+        player.playbackParameters = speed
+        // Always read as a plain file. Media3 would take some file names for streams and crash.
+        val source = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(this)).createMediaSource(MediaItem.fromUri(video))
+        player.setMediaSource(source, positionMs)
         player.playWhenReady = playWhenReady
         player.prepare()
         statusUpdates = lifecycleScope.launch {
@@ -144,9 +152,16 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         // Coming back shows the same picture, but does not start making noise by itself.
         playWhenReady = false
         tracks = player.trackSelectionParameters
+        speed = player.playbackParameters
         playerView.player = null
+        playerView.keepScreenOn = false
         player.release()
         this.player = null
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        fitSurface()
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -208,6 +223,7 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
     }
 
     private fun describe(error: PlaybackException) = when (error.errorCode) {
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED -> R.string.player_error_busy
         in 2000..2999 -> R.string.player_error_read
         in 3000..4999 -> R.string.player_error_format
         else -> R.string.player_error
@@ -246,7 +262,7 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
 
     companion object {
         private const val POSITION = "position"
-        private val RATE = NumberFormat.getInstance().apply { maximumFractionDigits = 2 }
+        private val RATE = NumberFormat.getInstance().apply { maximumFractionDigits = 0 }
 
         fun intent(context: Context, video: Uri): Intent = Intent(context, PlayerActivity::class.java)
             .setData(video)

@@ -40,8 +40,13 @@ class EglCore {
         offscreen = EGL14.eglCreatePbufferSurface(
             display, config, intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0,
         )
-        check(offscreen != EGL14.EGL_NO_SURFACE, "eglCreatePbufferSurface")
-        useOffscreen()
+        try {
+            check(offscreen != EGL14.EGL_NO_SURFACE, "eglCreatePbufferSurface")
+            useOffscreen()
+        } catch (e: GlesException) {
+            release()
+            throw e
+        }
     }
 
     val hasWindow get() = window != EGL14.EGL_NO_SURFACE
@@ -65,9 +70,12 @@ class EglCore {
 
     fun closeWindow() {
         if (window == EGL14.EGL_NO_SURFACE) return
-        useOffscreen()
-        EGL14.eglDestroySurface(display, window)
-        window = EGL14.EGL_NO_SURFACE
+        try {
+            useOffscreen()
+        } finally {
+            EGL14.eglDestroySurface(display, window)
+            window = EGL14.EGL_NO_SURFACE
+        }
     }
 
     /** Returns false when the window is gone. */
@@ -83,7 +91,7 @@ class EglCore {
         EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, window)
         window = EGL14.EGL_NO_SURFACE
-        EGL14.eglDestroySurface(display, offscreen)
+        if (offscreen != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, offscreen)
         EGL14.eglDestroyContext(display, context)
         // The display stays initialised: Android's own UI shares it.
     }

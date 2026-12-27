@@ -1,5 +1,7 @@
 package com.freesmoothvideo.core
 
+import kotlin.math.abs
+
 /** Works out the frame rate from frame times, for files that do not state it. */
 class FrameRateMeter {
     private val gaps = LongArray(WINDOW)
@@ -16,8 +18,10 @@ class FrameRateMeter {
         last = ptsUs
         if (first || gap <= 0) return
         gaps[count++ % WINDOW] = gap
-        // The middle value ignores the odd missing frame.
-        if (count >= WINDOW && count % WINDOW == 0) rate = 1e6f / gaps.sorted()[WINDOW / 2]
+        if (count < WINDOW || count % WINDOW != 0) return
+        // Leaves out the odd missing frame. The average evens out times rounded to milliseconds.
+        val middle = gaps.sorted()[WINDOW / 2]
+        rate = 1e6f / gaps.filter { abs(it - middle) * 4 < middle }.average().toFloat()
     }
 
     /** After a jump in the video. The rate itself stays valid. */

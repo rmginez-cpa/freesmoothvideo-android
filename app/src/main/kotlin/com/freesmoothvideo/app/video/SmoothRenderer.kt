@@ -77,6 +77,24 @@ class SmoothRenderer internal constructor(
             onRendererCapabilitiesChanged()
         }
         super.onOutputFormatChanged(format, mediaFormat)
+        // Media3 only tells the sink at the start of a video, but the size can change later too.
+        mediaFormat?.let(::decodedSize)?.let { (width, height) ->
+            val sideways = format.rotationDegrees == 90 || format.rotationDegrees == 270
+            val aspect = format.pixelWidthHeightRatio
+            sink.resize(if (sideways) PictureSize(height, width, 1 / aspect) else PictureSize(width, height, aspect))
+        }
+    }
+
+    /** Without the padding some decoders add, or null while the decoder does not know yet. */
+    private fun decodedSize(format: MediaFormat): Pair<Int, Int>? {
+        val crop = listOf("crop-left", "crop-top", "crop-right", "crop-bottom")
+        val (width, height) = if (crop.all(format::containsKey)) {
+            val (left, top, right, bottom) = crop.map(format::getInteger)
+            right - left + 1 to bottom - top + 1
+        } else {
+            format.getInteger(MediaFormat.KEY_WIDTH, 0) to format.getInteger(MediaFormat.KEY_HEIGHT, 0)
+        }
+        return if (width > 0 && height > 0) width to height else null
     }
 
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {

@@ -107,7 +107,8 @@ internal class VideoStage(
             return
         }
         try {
-            ask(handler) {
+            // Less than the two seconds after which the player gives up on us.
+            ask(handler, CLOSE_TIMEOUT_MS) {
                 output = null
                 if (failed) return@ask
                 egl?.closeWindow()
@@ -153,16 +154,16 @@ internal class VideoStage(
         thread?.join(TIMEOUT_MS)
     }
 
-    /** For tests: breaks the GL context for real, as a driver crash would. */
-    internal fun breakForTest() {
-        handler?.post { egl?.release() }
+    /** For tests: takes the GL context away, as a driver crash would, or fails in the middle of drawing. */
+    internal fun breakForTest(loseContext: Boolean) {
+        handler?.post { if (loseContext) egl?.release() else guard { throw GlesException("Broken for a test") } }
     }
 
-    private fun <T> ask(handler: Handler, task: () -> T): T {
+    private fun <T> ask(handler: Handler, timeoutMs: Long = TIMEOUT_MS, task: () -> T): T {
         val future = FutureTask(task)
         handler.post(future)
         try {
-            return future.get(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            return future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: ExecutionException) {
             throw e.cause as? Exception ?: e
         } catch (_: TimeoutException) {
@@ -177,6 +178,9 @@ internal class VideoStage(
         } catch (e: Exception) {
             failed = true
             Log.e(TAG, "The smoothing path failed", e)
+            // Only one producer can use a surface, and the normal renderer needs it next.
+            egl?.release()
+            egl = null
             onFailure(e)
         }
     }
@@ -260,6 +264,7 @@ internal class VideoStage(
     private companion object {
         const val TAG = "FreeSmoothVideo"
         const val TIMEOUT_MS = 3000L
+        const val CLOSE_TIMEOUT_MS = 1500L
         const val OPEN_ATTEMPTS = 5
         const val REFRESHES_STOPPED_NS = 250_000_000L
     }

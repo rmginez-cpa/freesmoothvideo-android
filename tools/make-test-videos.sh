@@ -35,5 +35,10 @@ P
 make upright.mp4 640x360 30 4 "${sdr[@]}"
 ffmpeg -v error -y -display_rotation 90 -i "$out/upright.mp4" -c copy -fflags +bitexact "$out/turned.mp4"
 rm "$out/upright.mp4"
+# Two sizes in one stream, as a TV recording can have.
+make first.ts 480x270 25 3 "${sdr[@]}" -muxdelay 0
+make second.ts 360x360 25 3 "${sdr[@]}" -muxdelay 0 -output_ts_offset 3
+cat "$out/first.ts" "$out/second.ts" > "$out/changes-size.ts"
+rm "$out/first.ts" "$out/second.ts"
 head -c 20000 "$out/small.mp4" > "$out/broken.mp4"
 ls -l "$out"

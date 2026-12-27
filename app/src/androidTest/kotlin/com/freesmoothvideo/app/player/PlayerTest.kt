@@ -2,7 +2,9 @@
 
 package com.freesmoothvideo.app.player
 
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -145,14 +147,20 @@ class PlayerTest {
         val before = on { shown() to player().currentPosition }
         Thread.sleep(1500)
         assertEquals("nothing moves while paused", before, on { shown() to player().currentPosition })
-        for (speed in listOf(2f, 0.5f, 1f)) {
+        for (speed in listOf(2f, 0.5f)) {
             on {
                 player().seekTo(500)
                 player().setPlaybackSpeed(speed)
                 player().play()
             }
             waitForPictures(5)
+            val start = on { System.nanoTime() to player().currentPosition }
+            Thread.sleep(3000)
+            val end = on { System.nanoTime() to player().currentPosition }
+            val found = (end.second - start.second) * 1e6 / (end.first - start.first)
+            assertEquals(speed.toDouble(), found, 0.3 * speed)
         }
+        waitForPictures(5)
     }
 
     @Test
@@ -209,6 +217,8 @@ class PlayerTest {
         val player = on { player() }
         for (way in listOf(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)) {
             on { requestedOrientation = way }
+            val wanted = if (way == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+            waitFor("the screen to turn") { resources.configuration.orientation == wanted }
             waitForPictures(5)
             assertSame("rotating must not restart the video", player, on { player() })
         }
@@ -222,14 +232,20 @@ class PlayerTest {
     fun comesBackFromAnotherApp() {
         open("30fps.mp4")
         waitForPictures(3)
+        on { player().setPlaybackSpeed(1.5f) }
+        assertTrue(on { playerView.keepScreenOn })
         pauseAt(5000)
+        on { player().play() }
+        waitForPictures(1)
         val old = on { player() }
         scenario.moveToState(Lifecycle.State.CREATED)
         scenario.moveToState(Lifecycle.State.RESUMED)
         waitFor("the player") { player().playbackState == Player.STATE_READY && shown() > 0 }
         assertNotSame(old, on { player() })
-        assertEquals(5000L, on { player().currentPosition })
+        assertTrue(on { player().currentPosition } in 5000L..11_000)
         assertFalse("must not start by itself", on { player().playWhenReady })
+        assertFalse("must not keep the screen on", on { playerView.keepScreenOn })
+        assertEquals(1.5f, on { player().playbackParameters.speed })
         on { player().play() }
         waitForPictures(3)
     }
@@ -246,17 +262,28 @@ class PlayerTest {
             player().play()
         }
         // The first change happens by itself, the others by skipping.
-        waitFor("the second video") { player().currentMediaItemIndex == 1 }
+        waitFor("the second video") { player().currentMediaItemIndex == 1 && player().videoSize.width == 640 }
         waitForPictures(3)
-        assertEquals(640, on { player().videoSize.width })
         on { player().seekToNextMediaItem() }
+        waitFor("the third video") { player().currentMediaItemIndex == 2 && player().videoSize.width == 480 }
         waitForPictures(3)
-        assertEquals(480, on { player().videoSize.width })
         on { player().seekToNextMediaItem() }
         waitFor("normal playback") { player().currentMediaItemIndex == 3 && !router.state.value.active }
         on { player().seekToNextMediaItem() }
         waitFor("the smoothing path") { player().currentMediaItemIndex == 4 && router.state.value.active }
         waitForPictures(3)
+    }
+
+    @Test
+    fun followsASizeChangeInsideAVideo() {
+        open("changes-size.ts")
+        waitFor("the first size") { player().videoSize.run { width == 480 && height == 270 } }
+        waitFor("the second size") { player().videoSize.run { width == 360 && height == 360 } }
+        assertTrue(on { router.state.value.active })
+        val view = on { playerView.videoSurfaceView!!.run { width.toFloat() / height } }
+        assertEquals(1f, view, 0.02f)
+        waitFor("the end") { player().playbackState == Player.STATE_ENDED }
+        assertCorners(picture(), Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW)
     }
 
     @Test
@@ -289,13 +316,17 @@ class PlayerTest {
     // Trouble
 
     @Test
-    fun aGraphicsFailureFallsBackToNormalPlayback() {
+    fun aLostGraphicsContextFallsBackToNormalPlayback() = checkFallback(loseContext = true)
+
+    @Test
+    fun aFailureWhileDrawingFallsBackToNormalPlayback() = checkFallback(loseContext = false)
+
+    private fun checkFallback(loseContext: Boolean) {
         open("30fps.mp4")
         waitForPictures(3)
         on { player().seekTo(4000) }
         waitForPictures(3)
-        // A real failure: the GL context is gone.
-        on { renderers.sink!!.stage.breakForTest() }
+        on { renderers.sink!!.stage.breakForTest(loseContext) }
         waitFor("the fallback") { router.failed && player().playbackState == Player.STATE_READY }
         assertTrue(on { player().currentPosition } >= 4000)
         assertEquals(context.getString(R.string.player_engine_failed), on { status() })
@@ -307,11 +338,38 @@ class PlayerTest {
 
     @Test
     fun badFilesGiveAMessage() {
-        open("broken.mp4", mayFail = true)
-        waitFor("the error", mayFail = true) { player().playerError != null }
-        scenario.close()
-        scenario = ActivityScenario.launch(PlayerActivity.intent(context, Uri.fromFile(File(context.cacheDir, "missing.mp4"))))
-        waitFor("the error", mayFail = true) { player().playerError != null }
+        // The last one only looks like a stream. Media3 must not try to treat it as one.
+        for ((name, message) in listOf(
+            "broken.mp4" to R.string.player_error_format, "missing.mp4" to R.string.player_error_read, "stream.m3u8" to R.string.player_error_format,
+        )) {
+            val file = File(context.cacheDir, name)
+            when (name) {
+                "missing.mp4" -> file.delete()
+                "broken.mp4" -> file(name)
+                else -> file.writeText("#EXTM3U")
+            }
+            scenario = ActivityScenario.launch(PlayerActivity.intent(context, Uri.fromFile(file)))
+            waitFor("the message for $name", mayFail = true) {
+                findViewById<TextView>(androidx.media3.ui.R.id.exo_error_message).run { isShown && text.toString() == getString(message) }
+            }
+            scenario.close()
+        }
+    }
+
+    /** As a file manager would. The video comes from [VideoProvider], in the test's own app. */
+    @Test
+    fun opensAVideoFromAnotherApp() {
+        for (type in listOf("video/mp4", "application/x-matroska")) {
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(Uri.parse("content://${instrumentation.context.packageName}.videos/small.mp4"), type)
+                .setPackage(context.packageName)
+            val found = context.packageManager.resolveActivity(intent, 0)?.activityInfo?.name
+            assertEquals(PlayerActivity::class.java.name, found)
+            scenario = ActivityScenario.launch(intent.setClassName(context, found!!))
+            waitForPictures(3)
+            waitFor("the title") { findViewById<TextView>(R.id.title).text == "A small video" }
+            scenario.close()
+        }
     }
 
     // Helpers

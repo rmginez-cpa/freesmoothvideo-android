@@ -17,7 +17,8 @@
     <string name="player_engine_failed">Normal playback: smoothing had a problem</string>
     <string name="player_no_decoder">This phone cannot decode this kind of video</string>
     <string name="player_error">This video cannot be played</string>
-    <string name="player_error_read">The file cannot be opened. It may have been moved or deleted.</string>
+    <string name="player_error_read">The file cannot be opened. It may have been moved or deleted, or the other app no longer shares it.</string>
+    <string name="player_error_busy">The phone\'s video decoder is not available. Close other video apps and try again.</string>
     <string name="player_error_format">This kind of file cannot be played</string>
     <string name="probe_title">Phone speed test</string>
     <string name="probe_intro">This measures how well your phone can turn 30 fps video into 60 and 120 fps. Unplug the charger, close other apps and keep this screen open while it runs.</string>

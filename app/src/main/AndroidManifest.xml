@@ -25,7 +25,7 @@
         <!-- Folding, rotating or resizing must not interrupt a video or a running test. -->
         <activity
             android:name=".player.PlayerActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|uiMode|layoutDirection|fontScale"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|touchscreen|colorMode|uiMode|layoutDirection|fontScale"
             android:exported="true"
             android:theme="@style/Theme.App.Player">
             <intent-filter>
@@ -33,6 +33,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
                 <data android:mimeType="video/*" />
+                <data android:mimeType="application/x-matroska" />
             </intent-filter>
         </activity>
         <activity

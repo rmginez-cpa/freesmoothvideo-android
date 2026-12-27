@@ -44,6 +44,7 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
     private var size = PictureSize(0, 0)
     private var speed = 1f
     private var droppedReported = 0
+    private var skipped = 0
     private var joinUntilMs = C.TIME_UNSET
     private var joinCatchesUp = false
 
@@ -54,6 +55,11 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
 
     fun enable() {
         enabled = true
+    }
+
+    /** The decoder's pictures have this size from now on. It can change in the middle of a video. */
+    fun resize(size: PictureSize) {
+        this.size = size
     }
 
     /** The renderer was switched off. It may come back soon, so the window stays. */
@@ -105,7 +111,6 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
 
     override fun onInputStreamChanged(inputType: Int, format: Format, startPositionUs: Long, firstFrameReleaseInstruction: Int, videoEffects: List<Effect>) {
         this.format = format
-        size = PictureSize(format.width, format.height, format.pixelWidthHeightRatio)
         meter.reset()
         router.measured(null)
         when (firstFrameReleaseInstruction) {
@@ -125,9 +130,11 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
     override fun handleInputFrame(bufferPresentationTimeUs: Long, videoFrameHandler: VideoSink.VideoFrameHandler): Boolean {
         if (failure != null) return false
         val now = System.nanoTime()
-        if (isTooLate(bufferPresentationTimeUs, now)) {
+        // Some decoders start with an empty size.
+        if (size.width == 0 || isTooLate(bufferPresentationTimeUs, now)) {
             videoFrameHandler.skip()
             ledger.skipped()
+            skipped++
             count(bufferPresentationTimeUs)
             return true
         }
@@ -158,7 +165,8 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
         stage.nudge()
 
         if (stage.takeFirstDrawn()) listenerExecutor.execute { listener.onFirstFrameRendered() }
-        val dropped = ledger.dropped + ledger.lost
+        // The renderer counts the skipped ones itself.
+        val dropped = ledger.dropped + ledger.lost - skipped
         repeat(dropped - droppedReported) { listenerExecutor.execute { listener.onFrameDropped() } }
         droppedReported = dropped
     }
@@ -199,7 +207,7 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
 
     override fun stopRendering() {
         move(running = false)
-        if (joinUntilMs != C.TIME_UNSET) endJoin()
+        endJoin()
         stage.nudge()
     }
 

@@ -25,6 +25,10 @@ class MediaClockTest {
         (0..13).filter { it != 5 }.forEach { meter.add(90_000_000 + it * 1_000_000L / 60) }
         assertEquals(60f, meter.rate!!, 0.1f)
         meter.reset()
+        // MKV files round times to milliseconds.
+        (0..12).forEach { meter.add(it * 1_000L / 24 * 1000) }
+        assertEquals(24f, meter.rate!!, 0.1f)
+        meter.reset()
         assertNull(meter.rate)
     }
 }
