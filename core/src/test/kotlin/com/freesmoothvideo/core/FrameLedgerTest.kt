@@ -168,4 +168,102 @@ class FrameLedgerTest {
         assertEquals(frame, ledger.arrived(-5))
         assertNull(FrameLedger().arrived(1))
     }
+
+    @Test
+    fun `keeps the picture before the one on screen, but never shows it again`() {
+        ledger.firstPicture(First.AT_ONCE)
+        val (a, b, c) = listOf(0L, 42, 83).map(::deliver)
+        assertEquals(a, ledger.pick(0.0, true))
+        // The picture in between needs both neighbours.
+        assertTrue(ledger.show(b, keep = a))
+        assertEquals(b, ledger.current)
+        assertEquals(listOf(a, b, c), ledger.choice())
+        // Paused a little before the picture on screen
+        for (us in listOf(0.0, 30_000.0, 41_999.0, 50_000.0)) assertNull("$us", ledger.pick(us, false))
+        assertEquals(b, ledger.current)
+        assertEquals(c, ledger.pick(83_000.0, false))
+        assertEquals(listOf(c), ledger.choice())
+        assertEquals(0, ledger.dropped)
+        assertEquals(3, ledger.shown)
+    }
+
+    @Test
+    fun `there is no choice before the first picture`() {
+        deliver(0)
+        assertTrue(ledger.choice().isEmpty())
+        ledger.pick(0.0, true)
+        assertEquals(1, ledger.choice().size)
+        ledger.flush(newPosition = true)
+        deliver(500)
+        assertTrue(ledger.choice().isEmpty())
+    }
+
+    @Test
+    fun `a seek between choosing and showing wins`() {
+        ledger.firstPicture(First.AT_ONCE)
+        val old = deliver(0)
+        deliver(33)
+        ledger.pick(0.0, true)
+        val chosen = ledger.choice().last()
+        ledger.flush(newPosition = true)
+        assertFalse(ledger.show(chosen, old))
+        assertEquals(old, ledger.current)
+        assertFalse(ledger.hasShown)
+        assertEquals(1, ledger.shown)
+    }
+
+    @Test
+    fun `showing the same picture again draws nothing`() {
+        ledger.firstPicture(First.AT_ONCE)
+        val frame = deliver(0)
+        assertTrue(ledger.show(frame))
+        assertFalse(ledger.show(frame))
+        assertEquals(1, ledger.shown)
+    }
+
+    @Test
+    fun `the picture on screen counts neither as ready nor as missing`() {
+        val (a, b) = listOf(0L, 33).map(::deliver)
+        ledger.end()
+        ledger.show(a)
+        assertTrue(ledger.hasReady)
+        assertFalse(ledger.isEnded)
+        ledger.show(b, keep = a)
+        assertEquals("both are still in the queue", 2, ledger.choice().size)
+        assertFalse(ledger.hasReady)
+        assertTrue(ledger.isEnded)
+    }
+
+    @Test
+    fun `evens out times in whole milliseconds, also across skipped pictures`() {
+        val exact = 1001e3 / 24
+        for (n in 0..200) {
+            val ptsUs = (n * exact / 1000).toLong() * 1000
+            if (n % 10 == 5) {
+                ledger.skipped(ptsUs)
+                continue
+            }
+            val frame = ledger.accept(ptsUs, SIZE, 0)!!
+            ledger.stored(ledger.arrived(frame.stampNs)!!)
+            ledger.show(frame)
+            assertEquals(ptsUs, frame.ptsUs)
+            // Cutting to whole ms makes them half a ms earlier on average.
+            if (n > 100) assertEquals("$n", n * exact - 500, frame.timeUs, 250.0)
+            // The first two give the spacing a start, then 24 have to fit.
+            assertEquals("$n", if (n < 25) 0.0 else exact, frame.intervalUs, exact * 0.005)
+        }
+        assertEquals(20, ledger.dropped)
+    }
+
+    @Test
+    fun `times always rise`() {
+        var before = -1.0
+        for (ptsMs in listOf(0L, 33, 33, 28, 66, 100, 100, 100)) {
+            val frame = deliver(ptsMs)
+            assertTrue("$ptsMs", frame.timeUs > before)
+            assertEquals(ptsMs * 1000.0, frame.timeUs, 5100.0)
+            before = frame.timeUs
+            ledger.show(frame)
+        }
+    }
 }

@@ -17,7 +17,7 @@ object ScreenRates {
         val usable = supported.filter { it in 59f..121f }
         val lowest = usable.minOrNull() ?: return null
         val refreshes = lowest / pictureRate
-        val even = refreshes > 0.9 && abs(refreshes / refreshes.roundToInt() - 1) < 0.005
+        val even = abs(refreshes / refreshes.roundToInt() - 1) < 0.005
         return if (even) lowest else usable.max()
     }
 }

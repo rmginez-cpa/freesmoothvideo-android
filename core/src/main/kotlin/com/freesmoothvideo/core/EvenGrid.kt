@@ -32,6 +32,11 @@ class EvenGrid(step: Double = 0.0, private val most: Double = Double.MAX_VALUE) 
     private var gap = 0.0
     private var sameGaps = 0
 
+    // Since when each time came the same number of steps after the one before
+    private var steps = 0L
+    private var sameSteps = 0
+    private var sameSince = 0.0
+
     /** Whether the times have been even for a while. */
     val even get() = fits >= ENOUGH
 
@@ -55,6 +60,12 @@ class EvenGrid(step: Double = 0.0, private val most: Double = Double.MAX_VALUE) 
         }
 
         val steps = max(0, ((time - at) / step).roundToLong())
+        if (steps != this.steps) {
+            this.steps = steps
+            sameSteps = 0
+            sameSince = time - passed
+        }
+        sameSteps++
         val off = time - at - steps * step
         onGrid = abs(off) <= tolerance
         when {
@@ -69,14 +80,18 @@ class EvenGrid(step: Double = 0.0, private val most: Double = Double.MAX_VALUE) 
             onGrid || even && ++odd < 3 -> at += steps * step
             // The same spacing goes on from another place.
             even && sameGaps >= 2 && abs(gap - step) <= tolerance / 2 -> restart(time, step, fits)
-            else -> restart(time, if (sameGaps >= 2) gap else passed, 0)
+            // One odd gap says little if the grid was about right.
+            else -> restart(time, if (sameGaps >= 2) gap else if (abs(passed - step) < 0.5 * step) step else passed, 0)
         }
 
-        // Another spacing can also look like this grid with places left out, or in between.
+        // Another spacing can also look like this grid with places left out, so wait longer in that case.
         val ratio = gap / step
         val whole = floor(ratio + 0.5)
-        val fitting = whole > 0 && abs(ratio - whole) < 0.15
-        if (!(fitting && whole == 1.0) && sameGaps >= if (fitting) 12 else 6) restart(time, gap, 0)
+        if (sameGaps >= 6 && (whole == 0.0 || abs(ratio - whole) >= 0.15)) {
+            restart(time, gap, 0)
+        } else if (sameSteps >= 12 && steps > 1) {
+            restart(time, (time - sameSince) / sameSteps, 0)
+        }
         return steps
     }
 
@@ -85,6 +100,8 @@ class EvenGrid(step: Double = 0.0, private val most: Double = Double.MAX_VALUE) 
         last = Double.NaN
         odd = 0
         sameGaps = 0
+        steps = 0
+        sameSteps = 0
     }
 
     private fun restart(time: Double, step: Double, fits: Int) {
@@ -92,6 +109,8 @@ class EvenGrid(step: Double = 0.0, private val most: Double = Double.MAX_VALUE) 
         this.fits = fits
         at = time
         odd = 0
+        steps = 0
+        sameSteps = 0
     }
 
     private companion object {

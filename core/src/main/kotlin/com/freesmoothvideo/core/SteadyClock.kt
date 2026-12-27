@@ -76,6 +76,7 @@ class SteadyClock {
 
     @Synchronized
     fun announceSpeed(speed: Double, nowNs: Long) {
+        if (speed == announced) return
         announced = speed
         announcedNs = nowNs
         if (state != State.MOVING) this.speed = speed
@@ -124,7 +125,7 @@ class SteadyClock {
     /** Whether the latest positions have all left the line in the direction of the new speed. */
     private fun hasNewSpeed(atNs: Long): Boolean {
         val direction = sign(announced - speed)
-        val recent = (first until next).filter { atNs - times[it % SIZE] <= 25_000_000 }
+        val recent = (first until next).filter { it >= next - 3 || atNs - times[it % SIZE] <= 25_000_000 }
         return recent.size >= 3 && recent.all { (positions[it % SIZE] - line(times[it % SIZE])) * direction > 4000 }
     }
 

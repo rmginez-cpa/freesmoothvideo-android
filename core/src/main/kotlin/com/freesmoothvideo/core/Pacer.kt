@@ -94,8 +94,7 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
         val speed = clock.speed
         val refresh = screen.step / 1000 * speed
         val passed = if (held) perPicture * refresh else max(0.0, screen.at - playheadNs) / 1000 * speed
-        // After standing still it may start a little further on, but not further back.
-        val expected = if (playhead.isNaN()) now else if (held) max(playhead + passed, now) else playhead + passed
+        val expected = if (playhead.isNaN()) now else playhead + passed
         held = false
         playheadNs = screen.at
 
