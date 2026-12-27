@@ -16,11 +16,13 @@ import android.view.SurfaceView
 import android.view.View
 import android.widget.TextView
 import androidx.annotation.OptIn
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.test.core.app.ActivityScenario
@@ -47,6 +49,9 @@ class PlayerTest {
     private val context = instrumentation.targetContext
     private lateinit var scenario: ActivityScenario<PlayerActivity>
 
+    /** Set when a test breaks the smoothing path on purpose. Otherwise a fallback is a failure. */
+    private var fallbackExpected = false
+
     @After
     fun close() {
         shell("settings put global animator_duration_scale 1")
@@ -60,6 +65,7 @@ class PlayerTest {
     fun showsTheRightPicture() {
         open("30fps.mp4")
         waitForPictures(5)
+        waitForMovement()
         assertTrue(on { router.state.value.active })
         assertEquals(640 to 360, on { player().videoSize.run { width to height } })
         assertTrue(on { status() }.startsWith(context.getString(R.string.player_smooth)))
@@ -76,6 +82,7 @@ class PlayerTest {
             pauseAt(1500)
             assertTrue(on { router.state.value.active })
             val smooth = picture()
+            fallbackExpected = true
             useNormalPath()
             pauseAt(1500)
             assertFalse(on { router.state.value.active })
@@ -88,6 +95,7 @@ class PlayerTest {
                 assertTrue("$video at $x, $y: ${a.toHex()} is not ${b.toHex()}", distance(a, b) <= EMULATOR_COLOURS)
             }
             scenario.close()
+            fallbackExpected = false
         }
     }
 
@@ -113,6 +121,8 @@ class PlayerTest {
             waitFor("the controls to come") { playerView.isControllerFullyVisible && findViewById<View>(R.id.header).isShown }
             val button = on { playerView.findViewById<View>(androidx.media3.ui.R.id.exo_center_controls).run { isShown to alpha } }
             assertEquals("animation scale $scale", true to 1f, button)
+            // The phone's theme must not turn the clock black on this black screen.
+            assertFalse(on { WindowCompat.getInsetsController(window, playerView).isAppearanceLightStatusBars })
             waitFor("the controls to go again") { !playerView.isControllerFullyVisible }
             scenario.close()
         }
@@ -133,12 +143,12 @@ class PlayerTest {
         for (target in listOf(9_000L, 400, 5_033, 5_066, 0)) {
             pauseAt(target)
             // The white box moves 200 pixels a second, so it tells which picture this is.
-            val picture = picture()
             val expected = (target / 1000f * 200) % 640
-            val found = (0 until 640 step 2).firstOrNull { distance(picture.at(it / 640f, 0.5f), Color.WHITE) < 40 }
-            // Allows for two pictures, about 13 pixels.
-            assertTrue("At $target ms the box is at $found, not $expected", found != null && abs(found - expected) <= 14)
+            val found = picture().box()
+            // The picture before it would be almost 7 pixels away.
+            assertTrue("At $target ms the box is at $found, not $expected", found != null && abs(found - expected) <= 5)
         }
+        assertFalse(on { router.failed })
     }
 
     @Test
@@ -150,7 +160,10 @@ class PlayerTest {
         val before = on { shown() to player().currentPosition }
         Thread.sleep(1500)
         assertEquals("nothing moves while paused", before, on { shown() to player().currentPosition })
-        for (speed in listOf(2f, 0.5f)) {
+        // The picture's own times start somewhere else than the player's.
+        pauseAt(0)
+        val startUs = on { renderers.sink!!.ledger.current!!.ptsUs }
+        for (speed in listOf(1f, 2f, 0.5f)) {
             on {
                 player().seekTo(500)
                 player().setPlaybackSpeed(speed)
@@ -158,7 +171,12 @@ class PlayerTest {
             }
             waitForPictures(5)
             val start = on { System.nanoTime() to player().currentPosition }
-            Thread.sleep(3000)
+            // How far the picture on screen is behind the sound.
+            val behindMs = List(30) {
+                Thread.sleep(100)
+                on { player().currentPosition - (renderers.sink!!.ledger.current!!.ptsUs - startUs) / 1000 }
+            }.sorted()
+            assertTrue("At speed $speed the picture is behind by $behindMs ms", abs(behindMs[15]) <= 50 + 100 * speed)
             val end = on { System.nanoTime() to player().currentPosition }
             val found = (end.second - start.second) * 1e6 / (end.first - start.first)
             assertEquals(speed.toDouble(), found, 0.3 * speed)
@@ -176,6 +194,7 @@ class PlayerTest {
         // A seek to the very end shows the last picture and ends again.
         on { player().seekTo(player().duration) }
         waitFor("the end again") { player().playbackState == Player.STATE_ENDED }
+        assertFalse(on { router.failed })
     }
 
     // Losing and getting things back
@@ -191,6 +210,7 @@ class PlayerTest {
         on { video(enabled = true) }
         waitFor("the video to return") { router.state.value.active }
         waitForPictures(3)
+        waitForMovement()
     }
 
     @Test
@@ -203,6 +223,7 @@ class PlayerTest {
             waitFor("the sound to go on") { player().currentPosition > position + 300 }
             on { playerView.videoSurfaceView!!.visibility = View.VISIBLE }
             waitForPictures(3)
+            waitForMovement()
         }
         // The same while paused: the picture must come back without playing.
         pauseAt(1500)
@@ -223,6 +244,7 @@ class PlayerTest {
             val wanted = if (way == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
             waitFor("the screen to turn") { resources.configuration.orientation == wanted }
             waitForPictures(5)
+            waitForMovement()
             assertSame("rotating must not restart the video", player, on { player() })
         }
         pauseAt(1500)
@@ -244,6 +266,9 @@ class PlayerTest {
         scenario.moveToState(Lifecycle.State.CREATED)
         scenario.moveToState(Lifecycle.State.RESUMED)
         waitFor("the player") { player().playbackState == Player.STATE_READY && shown() > 0 }
+        waitFor("the picture to be revealed") { playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter).visibility != View.VISIBLE }
+        Thread.sleep(1000)
+        assertCorners(picture(), Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW)
         assertNotSame(old, on { player() })
         assertTrue(on { player().currentPosition } in 5000L..11_000)
         assertFalse("must not start by itself", on { player().playWhenReady })
@@ -251,6 +276,7 @@ class PlayerTest {
         assertEquals(1.5f, on { player().playbackParameters.speed })
         on { player().play() }
         waitForPictures(3)
+        waitForMovement()
     }
 
     // Choosing the path
@@ -270,11 +296,14 @@ class PlayerTest {
         on { player().seekToNextMediaItem() }
         waitFor("the third video") { player().currentMediaItemIndex == 2 && player().videoSize.width == 480 }
         waitForPictures(3)
+        val before = on { player().videoDecoderCounters }
         on { player().seekToNextMediaItem() }
         waitFor("normal playback") { player().currentMediaItemIndex == 3 && !router.state.value.active }
+        waitForNormalPictures(before)
         on { player().seekToNextMediaItem() }
         waitFor("the smoothing path") { player().currentMediaItemIndex == 4 && router.state.value.active }
         waitForPictures(3)
+        waitForMovement()
     }
 
     @Test
@@ -295,18 +324,23 @@ class PlayerTest {
     fun hdrTakesTheNormalPath() {
         open("hdr.mkv")
         waitFor("the tracks") { player().currentTracks.containsType(C.TRACK_TYPE_VIDEO) }
-        val readable = on { player().currentTracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true) }
-        val text = context.getString(if (readable) R.string.player_hdr else R.string.player_no_decoder)
-        waitFor("the reason") { status() == text }
+        assertTrue("This device cannot decode the test video", on { player().currentTracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true) })
+        waitFor("the reason") { status() == context.getString(R.string.player_hdr) }
         assertFalse(on { router.state.value.active })
+        waitForNormalPictures(before = null)
         waitFor("the end") { player().playbackState == Player.STATE_ENDED }
     }
 
     @Test
     fun hdrThatTheFileHidesIsFound() {
         open("hidden-hdr.mkv")
-        waitFor("the reason") { status() == context.getString(R.string.player_hdr) }
+        var before: DecoderCounters? = null
+        waitFor("the reason") {
+            if (router.state.value.active) before = player().videoDecoderCounters
+            status() == context.getString(R.string.player_hdr)
+        }
         waitFor("normal playback") { !router.state.value.active && player().isPlaying }
+        waitForNormalPictures(before)
         waitFor("the end") { player().playbackState == Player.STATE_ENDED }
     }
 
@@ -331,6 +365,7 @@ class PlayerTest {
         waitForPictures(3)
         on { player().seekTo(4000) }
         waitForPictures(3)
+        fallbackExpected = true
         on { renderers.sink!!.stage.breakForTest(loseContext) }
         waitFor("the fallback") { router.failed && player().playbackState == Player.STATE_READY }
         assertTrue(on { player().currentPosition } >= 4000)
@@ -343,17 +378,22 @@ class PlayerTest {
 
     @Test
     fun badFilesGiveAMessage() {
-        // The last one only looks like a stream. Media3 must not try to treat it as one.
         for ((name, message) in listOf(
-            "broken.mp4" to R.string.player_error_damaged, "missing.mp4" to R.string.player_error_read, "stream.m3u8" to R.string.player_error_format,
+            "broken.mp4" to R.string.player_error_damaged,
+            "missing.mp4" to R.string.player_error_read,
+            // Only looks like a stream. Media3 must not try to treat it as one.
+            "stream.m3u8" to R.string.player_error_format,
+            // Another app has stopped sharing it.
+            "private.mp4" to R.string.player_error_read,
         )) {
             val file = File(context.cacheDir, name)
             when (name) {
                 "missing.mp4" -> file.delete()
                 "broken.mp4" -> file(name)
-                else -> file.writeText("#EXTM3U")
+                "stream.m3u8" -> file.writeText("#EXTM3U")
             }
-            scenario = ActivityScenario.launch(PlayerActivity.intent(context, Uri.fromFile(file)))
+            val video = if (name == "private.mp4") shared(name) else Uri.fromFile(file)
+            scenario = ActivityScenario.launch(PlayerActivity.intent(context, video))
             waitFor("the message for $name", mayFail = true) {
                 findViewById<TextView>(androidx.media3.ui.R.id.exo_error_message).run { isShown && text.toString() == getString(message) }
             }
@@ -366,7 +406,7 @@ class PlayerTest {
     fun opensAVideoFromAnotherApp() {
         for (type in listOf("video/mp4", "application/x-matroska")) {
             val intent = Intent(Intent.ACTION_VIEW)
-                .setDataAndType(Uri.parse("content://${instrumentation.context.packageName}.videos/small.mp4"), type)
+                .setDataAndType(shared("small.mp4"), type)
                 .setPackage(context.packageName)
             val found = context.packageManager.resolveActivity(intent, 0)?.activityInfo?.name
             assertEquals(PlayerActivity::class.java.name, found)
@@ -388,6 +428,8 @@ class PlayerTest {
         return Uri.fromFile(copy)
     }
 
+    private fun shared(name: String) = Uri.parse("content://${instrumentation.context.packageName}.videos/$name")
+
     private fun open(video: String, mayFail: Boolean = false) {
         scenario = ActivityScenario.launch(PlayerActivity.intent(context, file(video)))
         if (!mayFail) waitFor("the player to start") { player().playbackState != Player.STATE_IDLE }
@@ -401,7 +443,7 @@ class PlayerTest {
     }
 
     private fun PlayerActivity.player(): ExoPlayer = player!!
-    private fun PlayerActivity.shown() = renderers.sink!!.ledger.shown
+    private fun PlayerActivity.shown() = renderers.sink!!.stage.drawn
     private fun PlayerActivity.status() = findViewById<TextView>(R.id.status).text.toString()
 
     private fun PlayerActivity.video(enabled: Boolean) {
@@ -418,10 +460,13 @@ class PlayerTest {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_S)
         while (!on(condition)) {
             if (System.nanoTime() > end) {
-                val state = on { "state ${player?.playbackState}, position ${player?.currentPosition}, shown ${renderers.sink?.ledger?.shown}, error ${player?.playerError}" }
+                val state = on { "state ${player?.playbackState}, position ${player?.currentPosition}, shown ${renderers.sink?.stage?.drawn}, error ${player?.playerError}" }
                 throw AssertionError("Waited too long for $what: $state")
             }
-            if (!mayFail) on { player?.playerError.takeIf { router.failed } }?.let { throw AssertionError("Playback failed", it) }
+            if (!mayFail) {
+                on { player?.playerError }?.let { throw AssertionError("Playback failed", it) }
+                assertTrue("The smoothing path failed", fallbackExpected || !on { router.failed })
+            }
             Thread.sleep(50)
         }
     }
@@ -429,6 +474,25 @@ class PlayerTest {
     private fun waitForPictures(count: Int) {
         val before = on { shown() }
         waitFor("$count pictures") { shown() >= before + count }
+    }
+
+    /** Looks at the screen itself while the video plays. */
+    private fun waitForMovement() {
+        var first: Int? = null
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (System.nanoTime() < end) {
+            val box = tryPicture()?.box()
+            if (box != null && first != null && abs(box - first) > 10) return
+            first = first ?: box
+            Thread.sleep(200)
+        }
+        throw AssertionError("The picture on the screen does not move, the box is at $first")
+    }
+
+    /** @param before the counters of the decoder that was in use until now. */
+    private fun waitForNormalPictures(before: DecoderCounters?) = waitFor("a picture from the normal path") {
+        val now = player().videoDecoderCounters
+        now != null && now !== before && now.renderedOutputBufferCount > 0
     }
 
     private fun pauseAt(positionMs: Long) {
@@ -443,16 +507,20 @@ class PlayerTest {
         Thread.sleep(1000)
     }
 
-    private fun picture(): Bitmap {
+    private fun picture(): Bitmap = tryPicture() ?: throw AssertionError("The screen has no picture")
+
+    private fun tryPicture(): Bitmap? {
         val view = on { playerView.videoSurfaceView as SurfaceView }
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         val done = CountDownLatch(1)
         var result = -1
         PixelCopy.request(view, bitmap, { result = it; done.countDown() }, Handler(Looper.getMainLooper()))
         assertTrue(done.await(10, TimeUnit.SECONDS))
-        assertEquals(PixelCopy.SUCCESS, result)
-        return bitmap
+        return bitmap.takeIf { result == PixelCopy.SUCCESS }
     }
+
+    /** Where the white box starts, as if the picture were 640 wide. */
+    private fun Bitmap.box() = (0 until 640 step 2).firstOrNull { distance(at(it / 640f, 0.5f), Color.WHITE) < 40 }
 
     private fun Bitmap.at(x: Float, y: Float) = getPixel((x * width).toInt().coerceIn(0, width - 1), (y * height).toInt().coerceIn(0, height - 1))
     private fun Int.toHex() = Integer.toHexString(this)

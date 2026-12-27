@@ -34,12 +34,14 @@ import kotlinx.coroutines.launch
  * Its methods can be called from the player's thread. Only [start], [closeWindow] and [release]
  * wait for the GL thread, and never for long.
  *
+ * @param onFirstDrawn called on the GL thread when [takeFirstDrawn] has something new to say.
  * @param onFailure called once, on the GL thread, when drawing is no longer possible.
  */
 internal class VideoStage(
     context: Context,
     private val ledger: FrameLedger,
     private val clock: MediaClock,
+    private val onFirstDrawn: () -> Unit,
     private val onFailure: (Exception) -> Unit,
 ) {
     private val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
@@ -48,6 +50,10 @@ internal class VideoStage(
 
     /** When the picture last changed. */
     @Volatile var lastPickNs = 0L
+        private set
+
+    /** How many different pictures have reached the window. Only tests need it. */
+    @Volatile internal var drawn = 0
         private set
 
     // Created on first use, so that a player that never needs this path has no extra thread.
@@ -65,6 +71,7 @@ internal class VideoStage(
     private var output: Surface? = null
     private var failed = false
     private var announceFirst = false
+    private var lastDrawn: FrameLedger.Frame? = null
     private var lastTickNs = 0L
     private var windowsLost = 0
 
@@ -154,7 +161,7 @@ internal class VideoStage(
         thread?.join(TIMEOUT_MS)
     }
 
-    /** For tests: takes the GL context away, as a driver crash would, or fails in the middle of drawing. */
+    /** For tests: takes the GL context and the window away, or fails while both are still there. */
     internal fun breakForTest(loseContext: Boolean) {
         handler?.post { if (loseContext) egl?.release() else guard { throw GlesException("Broken for a test") } }
     }
@@ -230,10 +237,13 @@ internal class VideoStage(
             return
         }
         windowsLost = 0
+        if (frame !== lastDrawn) drawn++
+        lastDrawn = frame
         // After a seek the old picture may be drawn again before the new one is there.
         if (announceFirst && ledger.hasShown) {
             announceFirst = false
             firstDrawn.set(true)
+            onFirstDrawn()
         }
     }
 

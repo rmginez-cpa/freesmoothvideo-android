@@ -7,7 +7,6 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
@@ -32,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.freesmoothvideo.app.R
+import com.freesmoothvideo.app.fillDarkScreen
 import com.freesmoothvideo.app.player.PlayerActivity
 import com.freesmoothvideo.app.probe.ProbeActivity
 
@@ -42,7 +42,7 @@ class HomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        fillDarkScreen()
         setContent { MaterialTheme(darkColorScheme()) { Screen() } }
     }
 

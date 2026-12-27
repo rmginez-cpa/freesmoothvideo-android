@@ -54,6 +54,11 @@ class SmoothRenderer internal constructor(
 ) : MediaCodecVideoRenderer(builder) {
     private var reportedSize: PictureSize? = null
 
+    init {
+        // The screen must know the shape before it reveals the picture.
+        sink.beforeFirstPicture = ::reportSize
+    }
+
     override fun getName() = NAME
 
     override fun supportsFormat(mediaCodecSelector: MediaCodecSelector, format: Format): Int =
@@ -99,7 +104,11 @@ class SmoothRenderer internal constructor(
 
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         super.render(positionUs, elapsedRealtimeUs)
-        // Media3 leaves this to the sink's owner. Without it the picture gets the wrong shape.
+        reportSize()
+    }
+
+    /** Media3 leaves this to the sink's owner. Without it the picture gets the wrong shape. */
+    private fun reportSize() {
         val size = sink.shownSize ?: return
         if (size != reportedSize) {
             reportedSize = size

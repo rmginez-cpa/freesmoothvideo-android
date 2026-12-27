@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs PlayerTest in an emulator: seeking, pausing, rotating, losing the surface, HDR, broken
+# Runs PlayerTest and HomeTest in an emulator: seeking, pausing, rotating, losing the surface, HDR, broken
 # graphics and more. It says nothing about smoothness.
 # Usage: tools/emulator-player.sh [serial] [test method,...]
 set -euo pipefail
@@ -12,7 +12,8 @@ mkdir -p "$out"
 "${adb[@]}" install -r app/build/outputs/apk/debug/app-debug.apk
 "${adb[@]}" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 class=com.freesmoothvideo.app.player.PlayerTest
-[ -n "${2:-}" ] && class=$(sed "s/\([^,]*\)/$class#\1/g" <<< "$2")
+all=$class,com.freesmoothvideo.app.home.HomeTest
+[ -n "${2:-}" ] && class=$(sed "s/\([^,]*\)/$class#\1/g" <<< "$2") || class=$all
 "${adb[@]}" logcat -G 16M || true
 "${adb[@]}" logcat -c
 timeout 1500 "${adb[@]}" shell am instrument -w -r -e class "$class" "$id.test/androidx.test.runner.AndroidJUnitRunner" > "$out/result.txt" || true

@@ -270,4 +270,5 @@ The emulator dropped 80-90% of frames, so it can never judge smoothness.
 - 10-bit SDR video also takes the normal path.
 - The emulator converts HD colours with the SD formula on both paths (red 255 becomes 232), and its normal path also gets grey wrong (128 becomes 139). So the colour match can only be judged on a phone.
 - The player test runs in CI, which has hardware acceleration. A local emulator without it is too slow for the full list.
+- To look at on the phone: if its decoder pads the picture (1088 rows for 1080), Android may cut off a row or two and stretch the rest a little. Media3 corrects that in its own GPU path, and `FrameRing` should too if the phone shows it.
 - The emulator's own video decoder does not announce a size change, so that one test uses Android's software decoder.

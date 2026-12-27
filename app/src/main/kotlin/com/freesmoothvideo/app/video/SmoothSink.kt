@@ -33,9 +33,14 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
     private val meter = FrameRateMeter()
 
     @Volatile private var failure: Exception? = null
-    internal val stage = VideoStage(context, ledger, clock) { failure = it }
 
-    private var listener: VideoSink.Listener = VideoSink.Listener.NO_OP
+    // A paused player sleeps for up to a second, and the picture stays hidden until it hears of it.
+    internal val stage = VideoStage(context, ledger, clock, { listener.onFrameAvailableForRendering() }) { failure = it }
+
+    /** Called just before the player hears of the first picture. */
+    var beforeFirstPicture = {}
+
+    @Volatile private var listener: VideoSink.Listener = VideoSink.Listener.NO_OP
     private var listenerExecutor = Executor { it.run() }
     private var input: Surface? = null
     private var output: Surface? = null
@@ -164,7 +169,10 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
         ledger.hasRoom(now) // Also gives up on pictures that never came.
         stage.nudge()
 
-        if (stage.takeFirstDrawn()) listenerExecutor.execute { listener.onFirstFrameRendered() }
+        if (stage.takeFirstDrawn()) {
+            beforeFirstPicture()
+            listenerExecutor.execute { listener.onFirstFrameRendered() }
+        }
         // The renderer counts the skipped ones itself.
         val dropped = ledger.dropped + ledger.lost - skipped
         repeat(dropped - droppedReported) { listenerExecutor.execute { listener.onFrameDropped() } }

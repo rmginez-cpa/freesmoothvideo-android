@@ -16,7 +16,6 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -49,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.freesmoothvideo.app.BuildConfig
 import com.freesmoothvideo.app.R
+import com.freesmoothvideo.app.fillDarkScreen
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -83,7 +83,7 @@ class ProbeActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        fillDarkScreen()
         screenWidth = resources.configuration.smallestScreenWidthDp
         report = runCatching { reportFile.readText() }.getOrNull()
         setContent { MaterialTheme(darkColorScheme()) { Screen() } }

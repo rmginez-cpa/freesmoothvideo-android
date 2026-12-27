@@ -23,6 +23,7 @@ public final class VideoProvider extends ContentProvider {
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         String name = uri.getLastPathSegment();
+        if (name.equals("private.mp4")) throw new SecurityException("No longer shared");
         File copy = new File(getContext().getCacheDir(), name);
         try (InputStream in = getContext().getAssets().open(name); FileOutputStream out = new FileOutputStream(copy)) {
             byte[] buffer = new byte[8192];

@@ -14,7 +14,6 @@ import android.view.SurfaceView
 import android.view.View
 import android.widget.TextView
 import androidx.activity.ComponentActivity
-import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -42,6 +41,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.freesmoothvideo.app.R
+import com.freesmoothvideo.app.fillDarkScreen
 import com.freesmoothvideo.app.video.SmoothRenderer
 import com.freesmoothvideo.app.video.SmoothRenderersFactory
 import com.freesmoothvideo.app.video.SmoothRouter
@@ -75,7 +75,7 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        fillDarkScreen()
         setContentView(R.layout.player)
         playerView = findViewById(R.id.player)
         header = findViewById(R.id.header)
@@ -224,6 +224,9 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
     }
 
     private fun describe(error: PlaybackException) = when (error.errorCode) {
+        // The other app no longer shares it. Media3 has no code of its own for that.
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED if generateSequence<Throwable>(error) { it.cause }.any { it is SecurityException } ->
+            R.string.player_error_read
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED -> R.string.player_error_busy
         PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND, PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> R.string.player_error_read
         in 2000..2999 -> R.string.player_error_damaged
