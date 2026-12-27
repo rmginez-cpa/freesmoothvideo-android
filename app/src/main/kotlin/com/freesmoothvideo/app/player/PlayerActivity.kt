@@ -1,0 +1,252 @@
+@file:OptIn(UnstableApi::class)
+
+package com.freesmoothvideo.app.player
+
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.view.SurfaceView
+import android.view.View
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.annotation.OptIn
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.isVisible
+import androidx.core.view.updatePadding
+import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlaybackException
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.PlayerView
+import com.freesmoothvideo.app.R
+import com.freesmoothvideo.app.video.SmoothRenderer
+import com.freesmoothvideo.app.video.SmoothRenderersFactory
+import com.freesmoothvideo.app.video.SmoothRouter
+import com.freesmoothvideo.core.NotSmoothed
+import com.freesmoothvideo.core.Routing
+import java.text.NumberFormat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Plays one video, from the home screen or from another app's "Open with". */
+class PlayerActivity : ComponentActivity(), Player.Listener {
+    internal var player: ExoPlayer? = null
+        private set
+    internal lateinit var renderers: SmoothRenderersFactory
+        private set
+    internal lateinit var router: SmoothRouter
+        private set
+    internal lateinit var playerView: PlayerView
+        private set
+    private lateinit var header: View
+    private lateinit var status: TextView
+    private var statusUpdates: Job? = null
+
+    // What survives a trip to another app
+    private var positionMs = C.TIME_UNSET
+    private var playWhenReady = true
+    private var tracks: TrackSelectionParameters? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContentView(R.layout.player)
+        playerView = findViewById(R.id.player)
+        header = findViewById(R.id.header)
+        status = findViewById(R.id.status)
+        savedInstanceState?.let {
+            positionMs = it.getLong(POSITION, C.TIME_UNSET)
+            playWhenReady = false
+        }
+        val video = intent.data
+        if (video == null || video.scheme !in setOf(ContentResolver.SCHEME_CONTENT, ContentResolver.SCHEME_FILE)) {
+            finish()
+            return
+        }
+        lifecycleScope.launch { findViewById<TextView>(R.id.title).text = withContext(Dispatchers.IO) { nameOf(video) } }
+        showControlsWithBars()
+        playerView.setErrorMessageProvider { error -> android.util.Pair(0, getString(describe(error))) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!isFinishing) open(intent.data ?: return)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        close()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putLong(POSITION, player?.currentPosition ?: positionMs)
+    }
+
+    private fun open(video: Uri) {
+        router = SmoothRouter(this)
+        renderers = SmoothRenderersFactory(applicationContext, router)
+        renderers.setEnableDecoderFallback(true)
+        val selector = DefaultTrackSelector(this)
+        selector.parameters = selector.buildUponParameters()
+            // Without this the player ignores it when the smoothing path gives a video back.
+            .setAllowInvalidateSelectionsOnRendererCapabilitiesChange(true)
+            .build()
+        val player = ExoPlayer.Builder(this, renderers)
+            .setTrackSelector(selector)
+            .setAudioAttributes(AudioAttributes.DEFAULT.buildUpon().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NONE)
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
+            .build()
+        this.player = player
+        tracks?.let { player.trackSelectionParameters = it }
+        player.addListener(this)
+        playerView.player = player
+        player.setMediaItem(MediaItem.fromUri(video), positionMs)
+        player.playWhenReady = playWhenReady
+        player.prepare()
+        statusUpdates = lifecycleScope.launch {
+            router.state.collect {
+                showStatus()
+                fitSurface()
+            }
+        }
+    }
+
+    private fun close() {
+        val player = player ?: return
+        statusUpdates?.cancel()
+        positionMs = player.currentPosition
+        // Coming back shows the same picture, but does not start making noise by itself.
+        playWhenReady = false
+        tracks = player.trackSelectionParameters
+        playerView.player = null
+        player.release()
+        this.player = null
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        playerView.keepScreenOn = isPlaying
+    }
+
+    override fun onTracksChanged(tracks: Tracks) = showStatus()
+
+    override fun onVideoSizeChanged(videoSize: VideoSize) = fitSurface()
+
+    override fun onPlayerError(error: PlaybackException) {
+        // Whatever went wrong in our own path, the normal one deserves a try before giving up.
+        if (!router.failed && error is ExoPlaybackException && error.rendererName == SmoothRenderer.NAME) {
+            router.failed = true
+            player?.prepare()
+        }
+    }
+
+    /**
+     * On the smoothing path the picture is drawn in the video's own size, so that a large screen
+     * does not cost more. The screen hardware scales it.
+     */
+    private fun fitSurface() {
+        val holder = (playerView.videoSurfaceView as? SurfaceView)?.holder ?: return
+        val video = player?.videoSize ?: return
+        if (!router.state.value.active) {
+            holder.setSizeFromLayout()
+        } else if (video != VideoSize.UNKNOWN) {
+            val screen = resources.displayMetrics.run { maxOf(widthPixels, heightPixels) }
+            val scale = minOf(1f, screen.toFloat() / maxOf(video.width, video.height))
+            holder.setFixedSize((video.width * scale).toInt().coerceAtLeast(1), (video.height * scale).toInt().coerceAtLeast(1))
+        }
+    }
+
+    private fun showStatus() {
+        val tracks = player?.currentTracks ?: return
+        val format = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+            .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat) }
+        status.text = when {
+            format != null -> describe(format)
+            tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true) -> getString(R.string.player_no_decoder)
+            else -> ""
+        }
+    }
+
+    private fun describe(format: Format): String {
+        val rate = router.state.value.measuredRate ?: format.frameRate.takeIf { it > 0 }
+        val reason = router.check(format) ?: NotSmoothed.ALREADY_SMOOTH.takeIf { rate != null && rate > Routing.MAX_FRAME_RATE }
+        return when (reason) {
+            null -> if (rate == null) getString(R.string.player_smooth) else getString(R.string.player_smooth_rate, RATE.format(rate))
+            NotSmoothed.ALREADY_SMOOTH -> getString(R.string.player_already_smooth)
+            NotSmoothed.HDR -> getString(R.string.player_hdr)
+            NotSmoothed.TEN_BIT -> getString(R.string.player_ten_bit)
+            NotSmoothed.PROTECTED -> getString(R.string.player_protected)
+            NotSmoothed.TOO_LARGE -> getString(R.string.player_too_large)
+            NotSmoothed.OLD_GPU -> getString(R.string.player_old_gpu)
+            NotSmoothed.ENGINE_FAILED -> getString(R.string.player_engine_failed)
+        }
+    }
+
+    private fun describe(error: PlaybackException) = when (error.errorCode) {
+        in 2000..2999 -> R.string.player_error_read
+        in 3000..4999 -> R.string.player_error_format
+        else -> R.string.player_error
+    }
+
+    /** The title and the system bars come and go with the player's own controls. */
+    private fun showControlsWithBars() {
+        val bars = WindowCompat.getInsetsController(window, playerView)
+        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        playerView.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
+            header.isVisible = visibility == View.VISIBLE
+            val type = WindowInsetsCompat.Type.systemBars()
+            if (visibility == View.VISIBLE) bars.show(type) else bars.hide(type)
+        })
+        val controls = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_controller)
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { _, insets ->
+            val safe = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            header.updatePadding(safe.left, safe.top, safe.right, 0)
+            controls.updatePadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+    }
+
+    private fun nameOf(video: Uri): String {
+        if (video.scheme == ContentResolver.SCHEME_CONTENT) {
+            // The other app answers this, so anything can go wrong.
+            val name = runCatching {
+                contentResolver.query(video, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            }.getOrNull()
+            if (name != null) return name
+        }
+        return video.lastPathSegment.orEmpty()
+    }
+
+    companion object {
+        private const val POSITION = "position"
+        private val RATE = NumberFormat.getInstance().apply { maximumFractionDigits = 2 }
+
+        fun intent(context: Context, video: Uri): Intent = Intent(context, PlayerActivity::class.java)
+            .setData(video)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+}

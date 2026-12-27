@@ -44,6 +44,16 @@ class EglCore {
         useOffscreen()
     }
 
+    val hasWindow get() = window != EGL14.EGL_NO_SURFACE
+
+    /** Width and height of the window's next buffer. */
+    fun windowSize(): Pair<Int, Int> {
+        val size = IntArray(2)
+        EGL14.eglQuerySurface(display, window, EGL14.EGL_WIDTH, size, 0)
+        EGL14.eglQuerySurface(display, window, EGL14.EGL_HEIGHT, size, 1)
+        return size[0] to size[1]
+    }
+
     fun useOffscreen() = check(EGL14.eglMakeCurrent(display, offscreen, offscreen, context), "eglMakeCurrent")
 
     fun openWindow(surface: Surface) {
@@ -63,7 +73,10 @@ class EglCore {
     /** Returns false when the window is gone. */
     fun swap(presentAtNs: Long): Boolean {
         EGLExt.eglPresentationTimeANDROID(display, window, presentAtNs)
-        return EGL14.eglSwapBuffers(display, window)
+        if (EGL14.eglSwapBuffers(display, window)) return true
+        val error = EGL14.eglGetError()
+        if (error == EGL14.EGL_BAD_SURFACE || error == EGL14.EGL_BAD_NATIVE_WINDOW || error == EGL14.EGL_BAD_ALLOC) return false
+        throw GlesException("eglSwapBuffers failed: 0x${error.toString(16)}")
     }
 
     fun release() {

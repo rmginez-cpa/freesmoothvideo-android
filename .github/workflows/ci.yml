@@ -35,7 +35,7 @@ jobs:
         run: |
           set -o pipefail
           for wait in 20 40 80 0; do
-            ./gradlew test :app:lintPreview :app:assembleDebug :app:assemblePreview 2>&1 | tee build.log && exit 0
+            ./gradlew test :app:lintPreview :app:assembleDebug :app:assembleDebugAndroidTest :app:assemblePreview 2>&1 | tee build.log && exit 0
             grep -qE '429|Too Many Requests' build.log || exit 1
             sleep $wait
           done
@@ -45,7 +45,9 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: FreeSmoothVideo-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
       - uses: actions/upload-artifact@v5
         if: failure()
         with:
@@ -56,6 +58,10 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [smoke, player]
     env:
       IMAGE: system-images;android-36;google_apis;x86_64
     steps:
@@ -63,7 +69,7 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: FreeSmoothVideo-debug
-          path: app/build/outputs/apk/debug
+          path: app/build/outputs/apk
       - name: Start an emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -77,12 +83,12 @@ jobs:
           echo no | "$tools/avdmanager" create avd -n ci -k "$IMAGE"
           nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -no-snapshot \
             -no-metrics -gpu swangle -feature GLESDynamicVersion -memory 4096 > emulator.log 2>&1 &
-      - name: Run the smoke test
-        run: tools/emulator-smoke.sh
+      - name: Run the ${{ matrix.check }} test
+        run: tools/emulator-${{ matrix.check }}.sh
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: smoke
+          name: ${{ matrix.check }}
           path: |
-            build/smoke
+            build/${{ matrix.check }}
             emulator.log

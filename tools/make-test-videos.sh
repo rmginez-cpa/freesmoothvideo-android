@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Makes the small videos that PlayerTest plays. They are drawn by ffmpeg, so nobody owns them.
+# Each corner has its own colour, which shows a flipped or turned picture at once.
+# Usage: tools/make-test-videos.sh   (needs ffmpeg with x264 and x265)
+set -euo pipefail
+out=$(realpath "$(dirname "$0")/..")/app/src/androidTest/assets
+mkdir -p "$out"
+
+make() { # name, size, frame rate, seconds, then ffmpeg output options
+  local name=$1 size=$2 rate=$3 seconds=$4; shift 4
+  local picture="color=gray:s=$size:r=$rate:d=$seconds"
+  picture+=",drawbox=0:0:iw/4:ih/4:red:fill,drawbox=iw*3/4:0:iw/4:ih/4:lime:fill"
+  picture+=",drawbox=0:ih*3/4:iw/4:ih/4:blue:fill,drawbox=iw*3/4:ih*3/4:iw/4:ih/4:yellow:fill"
+  picture+="[back];color=white:s=40x40:r=$rate:d=$seconds[box];[back][box]overlay=x='mod(t*200,W)':y=H/2-20"
+  ffmpeg -v error -y -f lavfi -i "$picture" -f lavfi -i "sine=440:r=44100:d=$seconds" \
+    -c:a aac -b:a 48k -g "$(printf '%.0f' "$rate")" -map_metadata -1 -fflags +bitexact -flags:a +bitexact "$@" "$out/$name"
+}
+
+sdr=(-c:v libx264 -crf 28 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -vf scale=out_color_matrix=bt709)
+pq=(-colorspace bt2020nc -color_primaries bt2020 -color_trc smpte2084)
+make 30fps.mp4 640x360 30 12 "${sdr[@]}"
+make small.mp4 480x270 25 3 "${sdr[@]}"
+make 60fps.mkv 640x360 60 6 "${sdr[@]}"
+make hdr.mkv 640x360 30 4 -c:v libx265 -crf 28 -pix_fmt yuv420p10le "${pq[@]}" -x265-params log-level=error
+# Says it is HDR only inside the video stream: the container's colour block gets an unknown name.
+make hidden-hdr.mkv 640x360 30 4 -c:v libx264 -crf 28 -pix_fmt yuv420p "${pq[@]}"
+python3 - "$out/hidden-hdr.mkv" <<'P'
+import sys
+path = sys.argv[1]
+data = open(path, 'rb').read()
+at = data.index(b'\x55\xb0', 0, 4096)
+open(path, 'wb').write(data[:at] + b'\x55\xbf' + data[at + 2:])
+P
+make upright.mp4 640x360 30 4 "${sdr[@]}"
+ffmpeg -v error -y -display_rotation 90 -i "$out/upright.mp4" -c copy -fflags +bitexact "$out/turned.mp4"
+rm "$out/upright.mp4"
+head -c 20000 "$out/small.mp4" > "$out/broken.mp4"
+ls -l "$out"

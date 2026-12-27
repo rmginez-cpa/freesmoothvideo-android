@@ -4,23 +4,11 @@
 # Usage: tools/emulator-smoke.sh [serial]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-sdk=${ANDROID_HOME:-$(sed -n 's/^sdk.dir=//p' local.properties)}
-adb=("$sdk/platform-tools/adb")
-[ $# -gt 0 ] && adb+=(-s "$1")
+source tools/emulator-ready.sh "${1:-}"
 id=com.freesmoothvideo.app.debug
 out=build/smoke
 mkdir -p "$out"
 
-timeout 300 "${adb[@]}" wait-for-device
-for _ in $(seq 120); do
-  [ "$("${adb[@]}" shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break
-  sleep 5
-done
-[ "$("${adb[@]}" shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || { echo "The emulator did not start"; exit 1; }
-# Google's "atd" test images do not draw app windows unless told to.
-"${adb[@]}" shell setprop debug.hwui.drawing_enabled 1 || true
-# Slow emulators show "not responding" dialogs that cover the app.
-"${adb[@]}" shell settings put global hide_error_dialogs 1
 "${adb[@]}" install -r app/build/outputs/apk/debug/app-debug.apk
 "${adb[@]}" shell am force-stop "$id"
 "${adb[@]}" logcat -c
