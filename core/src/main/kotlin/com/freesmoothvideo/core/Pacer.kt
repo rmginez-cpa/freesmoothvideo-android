@@ -45,12 +45,17 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
     private val screen = EvenGrid(refreshPeriodNs)
     private var refreshes = 0L
 
+    // Where the picture is in the video, when that was, and how far this is from where it should be
     private var playhead = Double.NaN
     private var playheadNs = 0.0
     private var goal = Double.NaN
-    private var locked = false
     private var distance = 0.0
     private var held = true
+
+    // In a lock the goal only stops at whole cells
+    private var locked = false
+    private var cell = 0.0
+
     private var lastReal: F? = null
     private var side = 0.0
 
@@ -94,31 +99,46 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
         held = false
         playheadNs = screen.at
 
-        val wasLocked = locked
-        val near = frames.lastOrNull { it.timeUs <= expected } ?: frames.first()
-        val perFrame = near.intervalUs / refresh
-        val whole = perFrame.roundToInt()
-        locked = clock.settled && screen.even && whole >= 1 && abs(perFrame / whole - 1) < if (wasLocked) 0.0075 else 0.005
-        val cell = if (locked) gcd(perPicture, whole) * refresh else perPicture * refresh
-        val before = goal
-        goal = if (locked && wasLocked) snap(goal + passed, cell, frames) else now
-        if (locked && (!wasLocked || abs(goal - now) > cell / 2 + 250 * speed)) goal = snap(now, cell, frames)
-        // As long as the goal moves evenly the playhead goes with it. Otherwise the playhead goes on evenly by itself.
-        if (!locked || !wasLocked || abs(goal - before - passed) > 0.15 * cell) distance = expected - goal
-        if (distance < -100_000 * speed || distance > 1e6 * speed) {
-            distance = 0.0
-            if (goal < playhead) lastReal = null
-        }
-        // One cell takes a second. Without a lock, or from further away, it goes faster.
-        val rest = abs(distance)
-        val rate = if (distance > 100_000 * speed) 0.5 else min(0.12, (cell + max(0.0, rest - if (locked) cell else 0.0) / 0.15) / 1e6 / speed)
-        distance = if (rest <= rate * passed) 0.0 else (rest - rate * passed).withSign(distance)
+        aim(now, expected, passed, perPicture, frames)
+        glide(passed)
         playhead = goal + distance
         return pick(frames, refresh)
     }
 
+    /** Sets the [goal] for this picture, and how far the playhead is from it. */
+    private fun aim(now: Double, expected: Double, passed: Double, perPicture: Int, frames: List<F>) {
+        val speed = clock.speed
+        val refresh = screen.step / 1000 * speed
+        val near = frames.lastOrNull { it.timeUs <= expected } ?: frames.first()
+        val perFrame = near.intervalUs / refresh
+        val whole = perFrame.roundToInt()
+        val wasLocked = locked
+        locked = clock.settled && screen.even && whole >= 1 && abs(perFrame / whole - 1) < if (wasLocked) 0.0075 else 0.005
+        cell = (if (locked) gcd(perPicture, whole) else perPicture) * refresh
+
+        val before = goal
+        goal = if (locked && wasLocked) snap(goal + passed, frames) else now
+        if (locked && (!wasLocked || abs(goal - now) > cell / 2 + 250 * speed)) goal = snap(now, frames)
+        // As long as the goal moves evenly the playhead goes with it. Otherwise the playhead goes on evenly by itself.
+        if (!locked || !wasLocked || abs(goal - before - passed) > 0.15 * cell) distance = expected - goal
+        // Too far apart for gliding: 100 ms behind or a second ahead.
+        if (distance < -100_000 * speed || distance > 1e6 * speed) {
+            distance = 0.0
+            if (goal < playhead) lastReal = null
+        }
+    }
+
+    /** Closes a part of the [distance]. One cell takes a second. Without a lock, or from further away, it goes faster. */
+    private fun glide(passed: Double) {
+        val speed = clock.speed
+        val rest = abs(distance)
+        val beyond = max(0.0, if (locked) rest - cell else rest)
+        val share = if (distance > 100_000 * speed) 0.5 else min(0.12, (cell + beyond / 0.15) / 1e6 / speed)
+        distance = if (rest <= share * passed) 0.0 else (rest - share * passed).withSign(distance)
+    }
+
     /** The nearest place that divides the way from one frame to the next into even cells. */
-    private fun snap(us: Double, cell: Double, frames: List<F>): Double {
+    private fun snap(us: Double, frames: List<F>): Double {
         val at = max(0, frames.indexOfLast { it.timeUs <= us + cell / 2 })
         val from = frames[at].timeUs
         val gap = if (at + 1 < frames.size) frames[at + 1].timeUs - from else cell
