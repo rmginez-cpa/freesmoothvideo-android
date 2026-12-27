@@ -259,3 +259,15 @@ The emulator dropped 80-90% of frames, so it can never judge smoothness.
 - The long run covers Balanced only. Quality and Light are measured cold.
 - Pictures the system drops never get a present time. They are counted through the gap they leave, and M3's governor must do the same.
 - A window-level refresh-rate request overrides the one of the surface inside it, so only one may be active at a time.
+
+**M2**
+- With a custom sink Media3 reports neither the video size nor a size change halfway. `SmoothRenderer` does both.
+- Decoded pictures carry a unique stamp instead of being matched by order, so a picture from before a seek can never be taken for a new one.
+- After a graphics failure the sink must let go of the window at once. Otherwise the normal renderer cannot use it.
+- Any error in the smoothing renderer, not only a graphics one, is tried again on the normal path.
+- No refresh rate is requested yet. That comes with the pacing in M3.
+- The screens are basic: gallery, files, "Open with", standard controls, a status line. The rest of the v1 screens stays in M5.
+- 10-bit SDR video also takes the normal path.
+- The emulator converts HD colours with the SD formula on both paths (red 255 becomes 232), and its normal path also gets grey wrong (128 becomes 139). So the colour match can only be judged on a phone.
+- The player test runs in CI, which has hardware acceleration. A local emulator without it is too slow for the full list.
+- The emulator's own video decoder does not announce a size change, so that one test uses Android's software decoder.

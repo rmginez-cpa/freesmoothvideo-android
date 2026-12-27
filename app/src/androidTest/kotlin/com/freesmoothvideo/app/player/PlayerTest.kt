@@ -22,6 +22,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.freesmoothvideo.app.R
@@ -49,6 +50,7 @@ class PlayerTest {
     @After
     fun close() {
         shell("settings put global animator_duration_scale 1")
+        PlayerActivity.decoders = MediaCodecSelector.DEFAULT
         if (::scenario.isInitialized) scenario.close()
     }
 
@@ -104,6 +106,7 @@ class PlayerTest {
         for (scale in listOf("1", "0")) {
             shell("settings put global animator_duration_scale $scale")
             open("30fps.mp4")
+            on { player().repeatMode = Player.REPEAT_MODE_ONE } // The controls stay when a video ends.
             waitForPictures(3)
             waitFor("the controls to go") { !playerView.isControllerFullyVisible && !findViewById<View>(R.id.header).isShown }
             on { playerView.performClick() }
@@ -276,6 +279,8 @@ class PlayerTest {
 
     @Test
     fun followsASizeChangeInsideAVideo() {
+        // The emulator's own decoder does not tell anyone about the change.
+        PlayerActivity.decoders = MediaCodecSelector.PREFER_SOFTWARE
         open("changes-size.ts")
         waitFor("the first size") { player().videoSize.run { width == 480 && height == 270 } }
         waitFor("the second size") { player().videoSize.run { width == 360 && height == 360 } }
@@ -340,7 +345,7 @@ class PlayerTest {
     fun badFilesGiveAMessage() {
         // The last one only looks like a stream. Media3 must not try to treat it as one.
         for ((name, message) in listOf(
-            "broken.mp4" to R.string.player_error_format, "missing.mp4" to R.string.player_error_read, "stream.m3u8" to R.string.player_error_format,
+            "broken.mp4" to R.string.player_error_damaged, "missing.mp4" to R.string.player_error_read, "stream.m3u8" to R.string.player_error_format,
         )) {
             val file = File(context.cacheDir, name)
             when (name) {
@@ -456,7 +461,8 @@ class PlayerTest {
         abs(Color.red(a) - Color.red(b)), abs(Color.green(a) - Color.green(b)), abs(Color.blue(a) - Color.blue(b)),
     )
 
-    private fun assertCorners(picture: Bitmap, topLeft: Int, topRight: Int, bottomLeft: Int, bottomRight: Int, tolerance: Int = 12) {
+    /** Not strict, because the emulator converts HD colours with the formula for SD video. */
+    private fun assertCorners(picture: Bitmap, topLeft: Int, topRight: Int, bottomLeft: Int, bottomRight: Int, tolerance: Int = 30) {
         val found = listOf(picture.at(0.1f, 0.1f), picture.at(0.9f, 0.1f), picture.at(0.1f, 0.9f), picture.at(0.9f, 0.9f))
         val wanted = listOf(topLeft, topRight, bottomLeft, bottomRight)
         assertTrue("Corners are ${found.map { it.toHex() }}", found.zip(wanted).all { (a, b) -> distance(a, b) <= tolerance })

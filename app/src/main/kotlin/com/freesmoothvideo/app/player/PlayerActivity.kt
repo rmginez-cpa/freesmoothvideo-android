@@ -37,6 +37,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
@@ -113,7 +114,7 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
     private fun open(video: Uri) {
         router = SmoothRouter(this)
         renderers = SmoothRenderersFactory(applicationContext, router)
-        renderers.setEnableDecoderFallback(true)
+        renderers.setEnableDecoderFallback(true).setMediaCodecSelector(decoders)
         val selector = DefaultTrackSelector(this)
         selector.parameters = selector.buildUponParameters()
             // Without this the player ignores it when the smoothing path gives a video back.
@@ -224,7 +225,8 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
 
     private fun describe(error: PlaybackException) = when (error.errorCode) {
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED -> R.string.player_error_busy
-        in 2000..2999 -> R.string.player_error_read
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND, PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> R.string.player_error_read
+        in 2000..2999 -> R.string.player_error_damaged
         in 3000..4999 -> R.string.player_error_format
         else -> R.string.player_error
     }
@@ -261,6 +263,9 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
     }
 
     companion object {
+        /** Which decoders to try first. Tests can change it. */
+        internal var decoders = MediaCodecSelector.DEFAULT
+
         private const val POSITION = "position"
         private val RATE = NumberFormat.getInstance().apply { maximumFractionDigits = 0 }
 
