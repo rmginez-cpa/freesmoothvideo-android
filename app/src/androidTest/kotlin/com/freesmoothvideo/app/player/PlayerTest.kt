@@ -8,9 +8,11 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
@@ -182,6 +184,41 @@ class PlayerTest {
             assertEquals(speed.toDouble(), found, 0.3 * speed)
         }
         waitForPictures(5)
+    }
+
+    @Test
+    fun goesOnFromTheSamePictureAfterAPause() {
+        open("30fps.mp4")
+        waitForPictures(3)
+        repeat(5) {
+            on { player().pause() }
+            Thread.sleep(400)
+            var last = on { renderers.sink!!.ledger.current!!.ptsUs }
+            on { player().play() }
+            repeat(15) {
+                Thread.sleep(20)
+                val now = on { renderers.sink!!.ledger.current!!.ptsUs }
+                assertTrue("From $last back to $now", now >= last)
+                last = now
+            }
+        }
+        waitForPictures(3)
+    }
+
+    @Test
+    fun reportsItsTiming() {
+        open("30fps.mp4")
+        on { player().repeatMode = Player.REPEAT_MODE_ONE }
+        waitForPictures(100)
+        waitFor("the button") { findViewById<View>(R.id.timing).visibility == View.VISIBLE }
+        val report = on { timingReport()!! }
+        // Seen in the log of the test run, where it tells how good the emulator is.
+        report.lines().forEach { Log.i("TimingReport", it) }
+        assertTrue(report, "30.00 measured" in report && "Position after start" in report && " Hz" in report)
+        assertTrue(report, Build.VERSION.SDK_INT < 30 || "asked for " in report)
+        on { player().pause() }
+        // The wish ends when nothing moves any more.
+        waitFor("the end of the wish") { Build.VERSION.SDK_INT < 30 || "no wish" in timingReport()!! }
     }
 
     @Test

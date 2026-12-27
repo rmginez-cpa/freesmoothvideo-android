@@ -48,7 +48,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.freesmoothvideo.app.BuildConfig
 import com.freesmoothvideo.app.R
+import com.freesmoothvideo.app.describePhone
 import com.freesmoothvideo.app.fillDarkScreen
+import com.freesmoothvideo.app.shareReport
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -142,7 +144,7 @@ class ProbeActivity : ComponentActivity(), SurfaceHolder.Callback {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val runner = ProbeRunner(
             surface, window.decorView.display, ScreenRate(this, surface), PhoneHealth(applicationContext),
-            BuildConfig.VERSION_NAME + " " + BuildConfig.BUILD_TYPE, describeTest(mode), describePhone(),
+            BuildConfig.VERSION_NAME + " " + BuildConfig.BUILD_TYPE, describeTest(mode), describePhone() + PhoneHealth(applicationContext).describe(),
         ) { status = it }
         job = glScope.launch {
             var ending: String? = null
@@ -192,24 +194,6 @@ class ProbeActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     /** Model and screen facts only, nothing that identifies the owner. */
-    private fun describePhone(): List<String> {
-        val display = window.decorView.display
-        val chip = if (Build.VERSION.SDK_INT >= 31) ", chip ${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else ""
-        val modes = display.supportedModes.joinToString { "${it.physicalWidth}x${it.physicalHeight}@${"%.0f".format(it.refreshRate)}" }
-        return listOf(
-            "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})$chip",
-            "Screen modes $modes",
-            PhoneHealth(applicationContext).describe(),
-        )
-    }
-
-    private fun share(text: String) {
-        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, getString(R.string.probe_report_subject))
-            .putExtra(Intent.EXTRA_TEXT, text)
-        startActivity(Intent.createChooser(send, null))
-    }
-
     private fun copy(text: String) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(getString(R.string.probe_report_subject), text))
         // Newer versions of Android show their own message.
@@ -243,7 +227,7 @@ class ProbeActivity : ComponentActivity(), SurfaceHolder.Callback {
             if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.titleMedium)
             report?.takeIf { mode == null }?.let { text ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button({ share(text) }) { Text(stringResource(R.string.probe_share)) }
+                    Button({ shareReport(getString(R.string.probe_report_subject), text) }) { Text(stringResource(R.string.probe_share)) }
                     OutlinedButton({ copy(text) }) { Text(stringResource(R.string.probe_copy)) }
                 }
                 SelectionContainer {

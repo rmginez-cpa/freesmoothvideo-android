@@ -3,32 +3,37 @@ package com.freesmoothvideo.app.gl
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 
-/** Real on-screen times of the buffers swapped to one window. GL thread only. */
-class PresentFeedback(display: EGLDisplay, surface: EGLSurface) {
+/**
+ * Real on-screen times of the buffers swapped to one window. GL thread only.
+ *
+ * @param T what the caller wants to know about each of them again
+ */
+class PresentFeedback<T>(display: EGLDisplay, surface: EGLSurface) {
     private val display = display.nativeHandle
     private val surface = surface.nativeHandle
-    private val pending = ArrayDeque<Long>()
+    private val pending = ArrayDeque<Pair<Long, T>>()
 
     /** False when the driver cannot tell; the other calls then do nothing. */
     val supported = enable(this.display, this.surface)
 
     /** Call right before each swap. */
-    fun beforeSwap() {
+    fun beforeSwap(picture: T) {
         if (!supported) return
         val id = nextFrameId(display, surface)
-        if (id >= 0) pending.addLast(id)
+        if (id >= 0) pending.addLast(id to picture)
     }
 
     /** Hands over the times that have become known, oldest first; null for a picture the system dropped. */
-    fun poll(onShown: (Long?) -> Unit) {
+    fun poll(onShown: (T, Long?) -> Unit) {
         while (pending.isNotEmpty()) {
-            val time = presentTime(display, surface, pending.first())
+            val (id, picture) = pending.first()
+            val time = presentTime(display, surface, id)
             if (time == PENDING) {
                 // The system keeps only a few frames; a much older one will never be answered.
                 if (pending.size <= MAX_PENDING) return
-                onShown(null)
+                onShown(picture, null)
             } else {
-                onShown(time.takeIf { it > 0 })
+                onShown(picture, time.takeIf { it > 0 })
             }
             pending.removeFirst()
         }

@@ -22,6 +22,7 @@ timeout 1500 "${adb[@]}" shell am instrument -w -r -e class "$class" "$id.test/a
 awk '/STATUS: test=/ { sub(/.*test=/, ""); test = $0 }
      /STATUS_CODE: 0/ { print "PASSED " test }
      /STATUS_CODE: -[0-9]/ { print "FAILED " test }' "$out/result.txt"
+sed -n 's/.* TimingReport: /timing report: /p' "$out/logcat.txt"
 if ! grep -q '^OK ([1-9]' "$out/result.txt"; then
   grep -E 'Error|Exception|at com\.freesmoothvideo|INSTRUMENTATION_RESULT|Process crashed' "$out/result.txt" | uniq | head -60
   echo "--- the app's own log"

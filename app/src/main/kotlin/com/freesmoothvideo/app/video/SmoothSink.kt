@@ -4,7 +4,9 @@ package com.freesmoothvideo.app.video
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
 import android.os.SystemClock
+import android.view.Display
 import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -17,8 +19,9 @@ import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.exoplayer.video.VideoSink
 import com.freesmoothvideo.core.FrameLedger
 import com.freesmoothvideo.core.FrameRateMeter
-import com.freesmoothvideo.core.MediaClock
 import com.freesmoothvideo.core.PictureSize
+import com.freesmoothvideo.core.SteadyClock
+import com.freesmoothvideo.core.TimingLog
 import java.util.concurrent.Executor
 
 /**
@@ -29,13 +32,18 @@ import java.util.concurrent.Executor
  */
 class SmoothSink(context: Context, private val router: SmoothRouter, private val joinTimeMs: Long) : VideoSink {
     internal val ledger = FrameLedger()
-    private val clock = MediaClock()
+    private val clock = SteadyClock()
     private val meter = FrameRateMeter()
+    private val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+
+    /** How playback went, for the timing report. */
+    val log = TimingLog(clock)
+    private val refreshRate = RefreshRateRequest(display, log)
 
     @Volatile private var failure: Exception? = null
 
     // A paused player sleeps for up to a second, and the picture stays hidden until it hears of it.
-    internal val stage = VideoStage(context, ledger, clock, { listener.onFrameAvailableForRendering() }) { failure = it }
+    internal val stage = VideoStage(display, ledger, clock, log, { listener.onFrameAvailableForRendering() }) { failure = it }
 
     /** Called just before the player hears of the first picture. */
     var beforeFirstPicture = {}
@@ -52,6 +60,7 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
     private var skipped = 0
     private var joinUntilMs = C.TIME_UNSET
     private var joinCatchesUp = false
+    private var stoppedMs = 0L
 
     /** The size of the picture on screen. */
     val shownSize: PictureSize? get() = ledger.current?.size
@@ -71,14 +80,16 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
     fun disable() {
         enabled = false
         joinUntilMs = C.TIME_UNSET
-        move(running = false)
+        clock.stop(System.nanoTime())
+        clock.jump()
+        refreshRate.clear()
         ledger.clear()
         meter.reset()
     }
 
     /** Another renderer may want the surface now, so let go of it. */
     fun idle() {
-        output = null
+        useOutput(null)
         stage.closeWindow(freeMemory = true)
     }
 
@@ -105,13 +116,18 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
     override fun setOutputSurfaceInfo(outputSurface: Surface, outputResolution: Size) {
         // The player tells both renderers about the surface, but only one may use it.
         if (!enabled) return
-        output = outputSurface
+        useOutput(outputSurface)
         stage.openWindow(outputSurface)
     }
 
     override fun clearOutputSurfaceInfo() {
-        output = null
+        useOutput(null)
         stage.closeWindow(freeMemory = false)
+    }
+
+    private fun useOutput(surface: Surface?) {
+        output = surface
+        refreshRate.moveTo(surface)
     }
 
     override fun onInputStreamChanged(inputType: Int, format: Format, startPositionUs: Long, firstFrameReleaseInstruction: Int, videoEffects: List<Effect>) {
@@ -138,7 +154,7 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
         // Some decoders start with an empty size.
         if (size.width == 0 || isTooLate(bufferPresentationTimeUs, now)) {
             videoFrameHandler.skip()
-            ledger.skipped()
+            ledger.skipped(bufferPresentationTimeUs)
             skipped++
             count(bufferPresentationTimeUs)
             return true
@@ -151,7 +167,8 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
 
     /** Skipping lets a decoder that fell behind catch up, but something must still move on screen. */
     private fun isTooLate(ptsUs: Long, nowNs: Long): Boolean {
-        if (!clock.running || ptsUs >= clock.mediaUsAt(nowNs) - (LATE_US * speed).toLong()) return false
+        // An unknown time compares as false, so nothing is late then.
+        if (!clock.moving || !(ptsUs < clock.mediaUsAt(nowNs) - LATE_US * speed)) return false
         return if (ledger.hasShown) nowNs - stage.lastPickNs < STILL_NS else joining && joinCatchesUp
     }
 
@@ -165,7 +182,11 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
         failure?.let { throw VideoSink.VideoSinkException(it, format) }
         val now = System.nanoTime()
         val ageNs = SystemClock.elapsedRealtimeNanos() - elapsedRealtimeUs * 1000
-        clock.update(positionUs, now - ageNs, speed, clock.running)
+        // Media3 cuts its time down to whole milliseconds, so on average it is half of one later.
+        val at = now - ageNs + 500_000
+        clock.report(positionUs.toDouble(), at)
+        if (clock.started) log.position(positionUs.toDouble(), at)
+        askForRefreshRate()
         ledger.hasRoom(now) // Also gives up on pictures that never came.
         stage.nudge()
 
@@ -208,31 +229,46 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
         if (!ledger.hasShown) ledger.firstPicture(FrameLedger.First.AT_ONCE)
     }
 
+    /** Only here, because Media3's other renderer clears the request on every new surface first. */
+    private fun askForRefreshRate() {
+        if (clock.started) {
+            val rate = meter.rate ?: format.frameRate.takeIf { it > 0 } ?: return
+            refreshRate.update(rate.toDouble() * speed)
+        } else if (SystemClock.elapsedRealtime() - stoppedMs > PAUSE_MS) {
+            refreshRate.clear()
+        }
+    }
+
     override fun startRendering() {
-        move(running = true)
+        clock.start()
+        log.start("start", speed.toDouble(), System.nanoTime())
         stage.nudge()
     }
 
     override fun stopRendering() {
-        move(running = false)
+        clock.stop(System.nanoTime())
+        stoppedMs = SystemClock.elapsedRealtime()
+        // Nobody calls us any more after the end.
+        if (ledger.isEnded) refreshRate.clear()
         endJoin()
         stage.nudge()
     }
 
     override fun setPlaybackSpeed(speed: Float) {
         this.speed = speed
-        move(clock.running)
-    }
-
-    private fun move(running: Boolean) {
         val now = System.nanoTime()
-        clock.update(clock.mediaUsAt(now), now, speed, running)
+        clock.announceSpeed(speed.toDouble(), now)
+        if (clock.started) log.start("speed $speed", speed.toDouble(), now)
     }
 
     override fun flush(resetPosition: Boolean) {
         ledger.flush(resetPosition)
         meter.jump()
-        if (resetPosition) joinUntilMs = C.TIME_UNSET
+        if (resetPosition) {
+            joinUntilMs = C.TIME_UNSET
+            clock.jump()
+            if (clock.started) log.start("seek", speed.toDouble(), System.nanoTime())
+        }
     }
 
     // Can come more than once, and even before the first picture.
@@ -253,7 +289,10 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
         throw UnsupportedOperationException()
 
     private companion object {
-        const val LATE_US = 50_000L
+        const val LATE_US = 50_000
+
+        /** Longer than a seek or a short wait for data, so that those do not make the screen switch. */
+        const val PAUSE_MS = 2000L
 
         /** The longest a picture may stand still while late ones are skipped. */
         const val STILL_NS = 100_000_000L

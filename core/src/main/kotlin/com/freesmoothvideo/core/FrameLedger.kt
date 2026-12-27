@@ -16,12 +16,16 @@ class FrameLedger(slots: Int = 6, private val maxInFlight: Int = 2) {
         /** Travels with the picture through the decoder's surface and identifies it there. */
         val stampNs: Long,
         val size: PictureSize,
+        override val timeUs: Double,
+        override val intervalUs: Double,
         internal val flush: Int,
         internal val acceptedNs: Long,
-    ) {
+    ) : TimedFrame {
         /** Where the picture is stored, once it has arrived. */
         var slot = -1
             internal set
+
+        internal var shown = false
     }
 
     /** When the first picture after a start or a seek may be shown. */
@@ -29,6 +33,8 @@ class FrameLedger(slots: Int = 6, private val maxInFlight: Int = 2) {
 
     private val free = ArrayDeque((0 until slots).toList())
     private val inFlight = ArrayDeque<Frame>()
+
+    // Stored pictures since the last seek, oldest first. The one on screen stays in here as long as it is needed.
     private val ready = ArrayDeque<Frame>()
     private var onScreen: Frame? = null
     private var flush = 0
@@ -37,6 +43,8 @@ class FrameLedger(slots: Int = 6, private val maxInFlight: Int = 2) {
     private var anyShown = false
     private var stampsWork = false
     private var first = First.WHEN_STARTED
+    private val grid = EvenGrid(most = 1600.0)
+    private var lastUs = Double.NEGATIVE_INFINITY
 
     /** Pictures that were never shown because their time had passed. */
     var dropped = 0
@@ -59,10 +67,10 @@ class FrameLedger(slots: Int = 6, private val maxInFlight: Int = 2) {
     /** Whether a picture was shown since the last seek. */
     val hasShown: Boolean @Synchronized get() = anyShown
 
-    val hasReady: Boolean @Synchronized get() = ready.isNotEmpty()
+    val hasReady: Boolean @Synchronized get() = ready.isNotEmpty() && ready.last() !== onScreen
 
     /** Whether everything that came before [end] has been shown. */
-    val isEnded: Boolean @Synchronized get() = ended && ready.isEmpty() && inFlight.none { it.flush == flush }
+    val isEnded: Boolean @Synchronized get() = ended && (ready.isEmpty() || ready.last() === onScreen) && inFlight.none { it.flush == flush }
 
     /** Whether [accept] would take a picture now. */
     @Synchronized
@@ -82,7 +90,8 @@ class FrameLedger(slots: Int = 6, private val maxInFlight: Int = 2) {
         if (!hasRoom(nowNs)) return null
         ended = false
         // The last three digits make the stamp of each picture unique, even when a seek replays it.
-        val frame = Frame(ptsUs, ptsUs * 1000 + stamps++ % 1000, size, flush, nowNs)
+        val timeUs = evenOut(ptsUs)
+        val frame = Frame(ptsUs, ptsUs * 1000 + stamps++ % 1000, size, timeUs, if (grid.even && grid.onGrid) grid.step else 0.0, flush, nowNs)
         inFlight.addLast(frame)
         return frame
     }
@@ -114,35 +123,54 @@ class FrameLedger(slots: Int = 6, private val maxInFlight: Int = 2) {
     }
 
     /**
-     * Picks the picture that belongs on screen at [mediaUs], or null if that has not changed.
-     * Older ones that were waiting are dropped.
+     * The picture that is due at [mediaUs] without any pacing, or null if that has not changed.
+     * For the first picture after a seek, and while the screen has no refreshes.
      */
     @Synchronized
-    fun pick(mediaUs: Long, started: Boolean): Frame? {
+    fun pick(mediaUs: Double, started: Boolean): Frame? {
         val showFirst = !anyShown && when (first) {
             First.AT_ONCE -> true
             First.WHEN_STARTED -> started
             First.WHEN_DUE -> false
         }
-        var next: Frame? = null
-        while (ready.isNotEmpty() && (ready.first().ptsUs <= mediaUs || (showFirst && next == null))) {
-            next?.let {
-                free.addLast(it.slot)
-                dropped++
+        // The one before the picture on screen may still be kept. It must not come back.
+        val newer = ready.drop(ready.indexOfFirst { it === onScreen } + 1)
+        val next = newer.lastOrNull { it.timeUs <= mediaUs } ?: if (showFirst) newer.firstOrNull() else null
+        return next?.takeIf { show(it) }
+    }
+
+    /** The pictures to choose from, oldest first, starting with the one on screen. */
+    @Synchronized
+    fun choice(): List<Frame> = if (anyShown) ready.toList() else emptyList()
+
+    /**
+     * Puts [frame] on screen and lets go of everything older, apart from [keep] and what follows it.
+     * @return false if there is nothing to draw: it is on screen already, or a seek came in between
+     */
+    @Synchronized
+    fun show(frame: Frame, keep: Frame = frame): Boolean {
+        if (ready.none { it === frame }) return false
+        val before = onScreen
+        while (ready.first() !== frame && ready.first() !== keep) {
+            val old = ready.removeFirst()
+            if (old !== before) {
+                free.addLast(old.slot)
+                if (!old.shown) dropped++
             }
-            next = ready.removeFirst()
         }
-        if (next == null) return null
-        onScreen?.let { free.addLast(it.slot) }
-        onScreen = next
+        if (frame === before) return false
+        if (before != null && ready.none { it === before }) free.addLast(before.slot)
+        onScreen = frame
+        frame.shown = true
         anyShown = true
         shown++
-        return next
+        return true
     }
 
     /** Counts a picture that was too late to even leave the decoder. */
     @Synchronized
-    fun skipped() {
+    fun skipped(ptsUs: Long) {
+        evenOut(ptsUs)
         ended = false
         dropped++
     }
@@ -172,8 +200,10 @@ class FrameLedger(slots: Int = 6, private val maxInFlight: Int = 2) {
     fun flush(newPosition: Boolean) {
         flush++
         ended = false
-        ready.forEach { free.addLast(it.slot) }
+        ready.forEach { if (it !== onScreen) free.addLast(it.slot) }
         ready.clear()
+        grid.jump()
+        lastUs = Double.NEGATIVE_INFINITY
         if (newPosition) {
             if (anyShown || first == First.WHEN_DUE) first = First.AT_ONCE
             anyShown = false
@@ -186,6 +216,16 @@ class FrameLedger(slots: Int = 6, private val maxInFlight: Int = 2) {
         flush(newPosition = true)
         onScreen?.let { free.addLast(it.slot) }
         onScreen = null
+    }
+
+    /** The time of a picture on the even grid of the video, if there is one. */
+    private fun evenOut(ptsUs: Long): Double {
+        grid.add(ptsUs.toDouble())
+        var time = if (grid.even && grid.onGrid) grid.at else ptsUs.toDouble()
+        // Times must rise, unless the video really goes back.
+        if (time <= lastUs && time > lastUs - 1e6) time = lastUs + 1
+        lastUs = time
+        return time
     }
 
     private companion object {

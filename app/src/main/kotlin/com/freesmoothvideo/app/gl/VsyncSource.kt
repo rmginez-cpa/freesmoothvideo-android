@@ -23,7 +23,7 @@ class VsyncSource(private val display: Display) {
         val targetNs: Long,
     )
 
-    /** @param periodNs the refresh period, as well as it is known. */
+    /** @param periodNs the refresh period, as well as it is known. Newer systems know it better themselves. */
     suspend fun await(periodNs: Double): Vsync = suspendCancellableCoroutine { next ->
         if (Build.VERSION.SDK_INT >= 33) Timelines.post(choreographer, periodNs, next) else post(periodNs, next)
     }
@@ -43,14 +43,16 @@ class VsyncSource(private val display: Display) {
         fun post(choreographer: Choreographer, periodNs: Double, next: CancellableContinuation<Vsync>) {
             val callback = Choreographer.VsyncCallback { data ->
                 val start = data.frameTimeNanos
-                val wanted = start + 1.75 * periodNs
                 val timelines = data.frameTimelines
+                val times = timelines.map { it.expectedPresentationTimeNanos }
+                val period = if (times.size > 1) (times.last() - times.first()).toDouble() / (times.size - 1) else periodNs
+                val wanted = start + 1.75 * period
                 // Take a real refresh time from the system where it offers one far enough ahead
                 // that also leaves the GPU at least one refresh to finish.
-                val target = timelines.firstOrNull { it.expectedPresentationTimeNanos >= wanted && it.deadlineNanos >= start + periodNs }
+                val target = timelines.firstOrNull { it.expectedPresentationTimeNanos >= wanted && it.deadlineNanos >= start + period }
                     ?.expectedPresentationTimeNanos
-                    ?: timelines.last().expectedPresentationTimeNanos.let { last ->
-                        last + (ceil((wanted - last) / periodNs).coerceAtLeast(0.0) * periodNs).toLong()
+                    ?: times.last().let { last ->
+                        last + (ceil((wanted - last) / period).coerceAtLeast(0.0) * period).toLong()
                     }
                 next.resume(Vsync(start, target))
             }

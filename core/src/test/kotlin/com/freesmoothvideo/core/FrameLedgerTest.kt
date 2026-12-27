@@ -30,10 +30,10 @@ class FrameLedgerTest {
         ledger.firstPicture(First.AT_ONCE)
         deliver(0)
         deliver(33)
-        assertEquals(0L, ledger.pick(0, true)?.ptsUs)
-        assertNull(ledger.pick(32_000, true))
-        assertEquals(33_000L, ledger.pick(33_000, true)?.ptsUs)
-        assertNull(ledger.pick(50_000, true))
+        assertEquals(0L, ledger.pick(0.0, true)?.ptsUs)
+        assertNull(ledger.pick(32_000.0, true))
+        assertEquals(33_000L, ledger.pick(33_000.0, true)?.ptsUs)
+        assertNull(ledger.pick(50_000.0, true))
         assertEquals(0, ledger.dropped)
         assertEquals(2, ledger.shown)
     }
@@ -41,7 +41,7 @@ class FrameLedgerTest {
     @Test
     fun `drops pictures whose time has passed`() {
         listOf(0L, 33, 66).forEach(::deliver)
-        assertEquals(66_000L, ledger.pick(70_000, true)?.ptsUs)
+        assertEquals(66_000L, ledger.pick(70_000.0, true)?.ptsUs)
         assertEquals(2, ledger.dropped)
     }
 
@@ -49,15 +49,15 @@ class FrameLedgerTest {
     fun `the first picture follows its rule`() {
         deliver(500)
         ledger.firstPicture(First.WHEN_STARTED)
-        assertNull(ledger.pick(0, started = false))
+        assertNull(ledger.pick(0.0, started = false))
         ledger.allowFirstBeforeStart()
-        assertNotNull(ledger.pick(0, started = false))
+        assertNotNull(ledger.pick(0.0, started = false))
 
         ledger.flush(newPosition = true)
         ledger.firstPicture(First.WHEN_DUE)
         deliver(900)
-        assertNull(ledger.pick(0, started = true))
-        assertNotNull(ledger.pick(900_000, started = true))
+        assertNull(ledger.pick(0.0, started = true))
+        assertNotNull(ledger.pick(900_000.0, started = true))
     }
 
     @Test
@@ -72,9 +72,9 @@ class FrameLedgerTest {
             few.stored(few.arrived(frame.stampNs)!!)
         }
         assertNull(few.accept(66_000, SIZE, 0))
-        few.pick(0, true)
+        few.pick(0.0, true)
         assertNull("the picture on screen still needs its slot", few.accept(66_000, SIZE, 0))
-        few.pick(33_000, true)
+        few.pick(33_000.0, true)
         assertNotNull(few.accept(66_000, SIZE, 0))
     }
 
@@ -91,7 +91,7 @@ class FrameLedgerTest {
         assertNull(ledger.arrived(late.stampNs))
         val arrived = ledger.arrived(fresh.stampNs)!!
         ledger.stored(arrived)
-        assertEquals(fresh, ledger.pick(0, false))
+        assertEquals(fresh, ledger.pick(0.0, false))
     }
 
     @Test
@@ -111,7 +111,7 @@ class FrameLedgerTest {
     fun `the picture on screen survives a seek but not a clear`() {
         ledger.firstPicture(First.AT_ONCE)
         val frame = deliver(0)
-        ledger.pick(0, true)
+        ledger.pick(0.0, true)
         ledger.flush(newPosition = true)
         assertEquals(frame, ledger.current)
         assertFalse(ledger.hasShown)
@@ -129,7 +129,7 @@ class FrameLedgerTest {
         assertFalse(ledger.isEnded)
         ledger.stored(ledger.arrived(frame.stampNs)!!)
         assertFalse(ledger.isEnded)
-        ledger.pick(0, true)
+        ledger.pick(0.0, true)
         assertTrue(ledger.isEnded)
         ledger.flush(newPosition = true)
         assertFalse(ledger.isEnded)

@@ -40,14 +40,18 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
+import com.freesmoothvideo.app.BuildConfig
 import com.freesmoothvideo.app.R
+import com.freesmoothvideo.app.describePhone
 import com.freesmoothvideo.app.fillDarkScreen
+import com.freesmoothvideo.app.shareReport
 import com.freesmoothvideo.app.video.SmoothRenderer
 import com.freesmoothvideo.app.video.SmoothRenderersFactory
 import com.freesmoothvideo.app.video.SmoothRouter
 import com.freesmoothvideo.core.NotSmoothed
 import com.freesmoothvideo.core.Routing
 import java.text.NumberFormat
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -90,6 +94,9 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
             return
         }
         lifecycleScope.launch { findViewById<TextView>(R.id.title).text = withContext(Dispatchers.IO) { nameOf(video) } }
+        findViewById<View>(R.id.timing).setOnClickListener {
+            timingReport()?.let { shareReport(getString(R.string.player_timing_subject), it) }
+        }
         showControlsWithBars()
         playerView.setErrorMessageProvider { error -> android.util.Pair(0, getString(describe(error))) }
     }
@@ -197,10 +204,30 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         }
     }
 
+    /** What the phone made of the video so far. In plain English, because it is meant for the developer. */
+    internal fun timingReport(): String? {
+        val player = player ?: return null
+        val sink = renderers.sink ?: return null
+        val format = videoFormat(player.currentTracks) ?: return null
+        fun Float?.rate() = if (this != null && this > 0) "%.2f".format(Locale.US, this) else "unknown"
+        val rate = "fps ${format.frameRate.rate()} in the file, ${router.state.value.measuredRate.rate()} measured"
+        return listOf(
+            getString(R.string.player_timing_subject) + " " + BuildConfig.VERSION_NAME,
+            *describePhone().toTypedArray(),
+            "Video ${format.width}x${format.height}, $rate, speed ${player.playbackParameters.speed}",
+            "Sound ${player.audioFormat?.run { "$sampleMimeType $sampleRate Hz" } ?: "none"}",
+            sink.ledger.run { "Pictures: $shown shown, $dropped left out, $lost lost" },
+            *sink.log.lines().toTypedArray(),
+        ).joinToString("\n")
+    }
+
+    private fun videoFormat(tracks: Tracks) = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+        .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat) }
+
     private fun showStatus() {
+        findViewById<View>(R.id.timing).isVisible = router.state.value.active
         val tracks = player?.currentTracks ?: return
-        val format = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
-            .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat) }
+        val format = videoFormat(tracks)
         status.text = when {
             format != null -> describe(format)
             tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true) -> getString(R.string.player_no_decoder)

@@ -1,8 +1,6 @@
 package com.freesmoothvideo.app.video
 
-import android.content.Context
 import android.graphics.SurfaceTexture
-import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
@@ -11,9 +9,12 @@ import android.view.Display
 import android.view.Surface
 import com.freesmoothvideo.app.gl.AndroidGles
 import com.freesmoothvideo.app.gl.EglCore
+import com.freesmoothvideo.app.gl.PresentFeedback
 import com.freesmoothvideo.app.gl.VsyncSource
 import com.freesmoothvideo.core.FrameLedger
-import com.freesmoothvideo.core.MediaClock
+import com.freesmoothvideo.core.Pacer
+import com.freesmoothvideo.core.SteadyClock
+import com.freesmoothvideo.core.TimingLog
 import com.freesmoothvideo.engine.GlesException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
@@ -38,13 +39,13 @@ import kotlinx.coroutines.launch
  * @param onFailure called once, on the GL thread, when drawing is no longer possible.
  */
 internal class VideoStage(
-    context: Context,
+    private val display: Display,
     private val ledger: FrameLedger,
-    private val clock: MediaClock,
+    private val clock: SteadyClock,
+    private val log: TimingLog,
     private val onFirstDrawn: () -> Unit,
     private val onFailure: (Exception) -> Unit,
 ) {
-    private val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
     private val nudged = AtomicBoolean()
     private val firstDrawn = AtomicBoolean()
 
@@ -68,6 +69,8 @@ internal class VideoStage(
     private lateinit var ring: FrameRing
     private lateinit var texture: SurfaceTexture
     private lateinit var input: Surface
+    private val pacer = Pacer<FrameLedger.Frame>(clock, 1e9 / display.refreshRate)
+    private var feedback: PresentFeedback<TimingLog.Sent>? = null
     private var output: Surface? = null
     private var failed = false
     private var announceFirst = false
@@ -118,7 +121,7 @@ internal class VideoStage(
             ask(handler, CLOSE_TIMEOUT_MS) {
                 output = null
                 if (failed) return@ask
-                egl?.closeWindow()
+                closeWindow()
                 if (freeMemory) ring.free()
             }
         } catch (e: Exception) {
@@ -134,7 +137,7 @@ internal class VideoStage(
             wake.trySend(Unit)
             val now = System.nanoTime()
             // While playing, refreshes do this. They stop when the screen is off.
-            if (!clock.running || egl?.hasWindow != true || now - lastTickNs > REFRESHES_STOPPED_NS) guard { show(now) }
+            if (!clock.started || egl?.hasWindow != true || now - lastTickNs > REFRESHES_STOPPED_NS) guard { showDue(now) }
         }
         if (posted != true) nudged.set(false)
     }
@@ -186,6 +189,7 @@ internal class VideoStage(
             failed = true
             Log.e(TAG, "The smoothing path failed", e)
             // Only one producer can use a surface, and the normal renderer needs it next.
+            feedback = null
             egl?.release()
             egl = null
             onFailure(e)
@@ -195,13 +199,13 @@ internal class VideoStage(
     private suspend fun drawOnEveryRefresh() {
         val vsync = VsyncSource(display)
         while (!failed) {
-            if (!clock.running || egl?.hasWindow != true) {
+            if (!clock.started || egl?.hasWindow != true) {
                 wake.receive()
                 continue
             }
-            val refresh = vsync.await(1e9 / display.refreshRate)
+            val refresh = vsync.await(pacer.refreshPeriodNs)
             lastTickNs = System.nanoTime()
-            guard { show(refresh.targetNs) }
+            guard { onRefresh(refresh.targetNs) }
         }
     }
 
@@ -211,12 +215,28 @@ internal class VideoStage(
         ring.store(frame.slot, frame.size, texture)
         gl.checkErrors("copying a picture")
         ledger.stored(frame)
-        if (!clock.running) show(System.nanoTime())
+        if (!clock.started) showDue(System.nanoTime())
     }
 
-    private fun show(atNs: Long) {
+    private fun onRefresh(targetNs: Long) {
+        val waiting = !ledger.hasShown
+        if (waiting) showDue(targetNs)
+        // Also called without pictures, because it measures the screen.
+        val picture = pacer.refresh(targetNs, if (waiting) emptyList() else ledger.choice())
+        log.refresh(pacer.refreshPeriodNs, picture, lastTickNs)
+        feedback?.poll(log::shown)
+        if (picture == null || !ledger.show(picture.real, picture.from)) return
+        lastPickNs = lastTickNs
+        draw(picture.real, targetNs)
+    }
+
+    /** Without pacing: the first picture after a seek, while paused, and while there are no refreshes. */
+    private fun showDue(atNs: Long) {
         val firstOne = !ledger.hasShown
-        val frame = ledger.pick(clock.mediaUsAt(atNs), clock.running) ?: return
+        val frame = ledger.pick(clock.mediaUsAt(atNs), clock.started)
+        // The pacer must go on from here. If nothing changed, it goes on from where it was.
+        if (firstOne || frame != null) pacer.jump()
+        if (frame == null) return
         lastPickNs = System.nanoTime()
         if (firstOne) announceFirst = true
         draw(frame, atNs)
@@ -227,9 +247,10 @@ internal class VideoStage(
         if (!egl.hasWindow) return
         val (width, height) = egl.windowSize()
         ring.draw(frame.slot, width, height)
-        // Half a refresh early, so that rounding cannot push it to the next one.
-        if (!egl.swap(atNs - (0.5e9 / display.refreshRate).toLong())) {
-            egl.closeWindow()
+        feedback?.beforeSwap(log.sent(frame, atNs))
+        // A little early, so that rounding cannot push it to the next refresh.
+        if (!egl.swap(atNs - (0.5 * pacer.refreshPeriodNs).coerceAtMost(MAX_EARLY_NS).toLong())) {
+            closeWindow()
             // Usually its owner is about to replace it. If not, try to use it again.
             if (++windowsLost > OPEN_ATTEMPTS) throw GlesException("The window keeps failing")
             Log.w(TAG, "The window is gone")
@@ -255,6 +276,7 @@ internal class VideoStage(
             if (!surface.isValid) return
             try {
                 egl.openWindow(surface)
+                feedback = PresentFeedback(egl.display, egl.window)
             } catch (e: Exception) {
                 if (!surface.isValid) return
                 if (attempt == OPEN_ATTEMPTS) throw e
@@ -267,6 +289,11 @@ internal class VideoStage(
         wake.trySend(Unit)
     }
 
+    private fun closeWindow() {
+        feedback = null
+        egl?.closeWindow()
+    }
+
     private fun reopenSoon(surface: Surface, attempt: Int) {
         handler?.postDelayed({ guard { if (output === surface && egl?.hasWindow == false) open(surface, attempt) } }, 100)
     }
@@ -276,6 +303,9 @@ internal class VideoStage(
         const val TIMEOUT_MS = 3000L
         const val CLOSE_TIMEOUT_MS = 1500L
         const val OPEN_ATTEMPTS = 5
+
+        /** Always less than a refresh, even if the screen is faster than our drawing. */
+        const val MAX_EARLY_NS = 4e6
         const val REFRESHES_STOPPED_NS = 250_000_000L
     }
 }

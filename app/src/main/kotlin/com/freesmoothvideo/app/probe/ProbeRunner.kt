@@ -52,7 +52,7 @@ class ProbeRunner(
     private lateinit var gl: AndroidGles
     private lateinit var timer: GpuTimer
     private lateinit var vsync: VsyncSource
-    private lateinit var feedback: PresentFeedback
+    private lateinit var feedback: PresentFeedback<Unit>
     private val notes = ArrayList<String>()
 
     @Volatile private var lastHealth = health.read()
@@ -134,7 +134,7 @@ class ProbeRunner(
 
     private fun openWindow() {
         egl.openWindow(surface)
-        feedback = PresentFeedback(egl.display, egl.window)
+        feedback = PresentFeedback<Unit>(egl.display, egl.window)
     }
 
     /** GPU time of each step, at full speed, without a screen. */
@@ -274,7 +274,7 @@ class ProbeRunner(
             var picture = -1L
             var samplePicture = 0L
             var skipped = 0
-            feedback.poll {} // forget pictures from before this run
+            feedback.poll { _, _ -> } // forget pictures from before this run
             val start = SystemClock.elapsedRealtimeNanos()
             onSample(0)
             while (true) {
@@ -305,7 +305,7 @@ class ProbeRunner(
                     }
                     pairCost += ms
                 }
-                feedback.poll { time ->
+                feedback.poll { _, time ->
                     // A dropped picture has no time. It counts through the longer gap it leaves.
                     if (time != null) {
                         known++
@@ -348,7 +348,7 @@ class ProbeRunner(
     }
 
     private fun swap(presentAtNs: Long) {
-        feedback.beforeSwap()
+        feedback.beforeSwap(Unit)
         if (!egl.swap(presentAtNs)) throw GlesException("The video window was closed")
     }
 
