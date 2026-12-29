@@ -89,12 +89,15 @@ void searchNearParents(ivec2 cell) {
         consider(v, mismatch(v) + SMOOTHNESS * min(distance(v, predicted), SMOOTHNESS_CAP));
     }
     // The median erases objects of one or two blocks. Their vectors get a second chance here.
+    float before = bestCost;
     ivec2 side = (cell % 2) * 2 - 1;
     for (int k = 0; k < 4; k++) {
         ivec2 near = clamp(parent + side * ivec2(k % 2, k / 2), ivec2(0), last);
         vec2 v = texelFetch(rawParentField, near, 0).xy * 2.0;
         consider(v, mismatch(v) + SMOOTHNESS * min(distance(v, predicted), SMOOTHNESS_CAP) + LONE_COST);
     }
+    // The extra cost only decides whether they win. Otherwise any vector next to the right one would look better.
+    if (bestCost < before) bestCost -= LONE_COST;
     consider(vec2(0.0), mismatch(vec2(0.0)) + SMOOTHNESS * min(length(predicted), SMOOTHNESS_CAP));
 
     float stride = 1.0;

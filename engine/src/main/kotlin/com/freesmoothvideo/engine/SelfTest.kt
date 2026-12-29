@@ -43,9 +43,9 @@ object SelfTest {
 
     /** Scores of the desktop reference run; a unit test keeps them up to date. */
     fun expectedPsnr(tier: Tier) = when (tier) {
-        Tier.QUALITY -> 37.13
-        Tier.BALANCED -> 36.77
-        Tier.LIGHT -> 35.01
+        Tier.QUALITY -> 37.49
+        Tier.BALANCED -> 36.78
+        Tier.LIGHT -> 35.14
     }
 
     fun run(gl: Gles, tier: Tier): Result {

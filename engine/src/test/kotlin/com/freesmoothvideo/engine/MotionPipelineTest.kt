@@ -125,9 +125,8 @@ class MotionPipelineTest {
             }
             bytes.flip()
         }
-        val before = picture(0)
-        val truth = picture(move / 2)
-        val after = picture(move)
+        val pictures = listOf(0, move / 2, move).map(::picture)
+        val truth = pictures[1]
         // Scores only the area around the object.
         fun psnr(guess: (Int) -> Int): Double {
             var sum = 0.0
@@ -140,7 +139,7 @@ class MotionPipelineTest {
             }
             return 10 * log10(255.0 * 255.0 * count / sum)
         }
-        scene(w, h) { pipeline, _, a, b, out ->
+        for (tier in Tier.entries) for ((before, after) in listOf(pictures[0] to pictures[2], pictures[2] to pictures[0])) scene(w, h, tier) { pipeline, _, a, b, out ->
             gl.uploadRgba8(a.texture, w, h, before)
             gl.uploadRgba8(b.texture, w, h, after)
             pipeline.prepare(a)
@@ -150,12 +149,11 @@ class MotionPipelineTest {
             val drawn = pixels(out.framebuffer, w, h)
             val score = psnr { drawn[it].toInt() and 255 }
             val blend = psnr { ((before[it].toInt() and 255) + (after[it].toInt() and 255)) / 2 }
-            println("small object: %.2f dB, blend %.2f".format(score, blend))
-            assertTrue("$score dB, blending gives $blend dB", score > blend + 4)
+            println("$tier small object: %.2f dB, blend %.2f".format(score, blend))
+            assertTrue("$tier: $score dB, blending gives $blend dB", score > blend + if (tier == Tier.LIGHT) 2.5 else 8.0)
         }
     }
 
-    /** Only the outline of a flat box can tell where it goes. The player's test on a phone uses the same picture. */
     @Test
     fun `a flat box is where it belongs at any time`() {
         for (tier in Tier.entries) scene(640, 360, tier) { pipeline, _, a, b, out ->

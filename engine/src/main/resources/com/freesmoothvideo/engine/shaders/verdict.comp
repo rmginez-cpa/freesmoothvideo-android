@@ -2,7 +2,7 @@
 // Decides whether A and B belong to the same shot. Runs as one workgroup.
 // A cut needs both signs: most blocks match badly, and the brightness histograms of the
 // 3x3 screen regions differ. Fast water has only the first, a flash mostly the second.
-// Real cuts can have as few as a quarter of the blocks bad, because flat areas match anything.
+// Real cuts can have as few as 30 % of the blocks bad, because flat areas match anything.
 // What is black in both pictures, such as the bars of a film, says nothing and does not count.
 precision highp float;
 precision highp int;
@@ -18,7 +18,7 @@ const int BINS = 32;
 const int CELLS = 9 * BINS;
 const float BAD_ERROR = 12.0 / 255.0;
 const float BLACK = 16.5 / 255.0;
-const float CUT_BAD_SHARE = 0.30;
+const float CUT_BAD_SHARE = 0.25;
 const float CUT_HISTOGRAM = 0.30;
 
 shared int histogram[CELLS]; // A counts minus B counts

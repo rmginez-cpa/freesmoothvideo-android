@@ -124,7 +124,7 @@ Subtitles and controls: separate views above the video, never warped
 - Battery saver caps output at 60.
 - GPU timing uses `EXT_disjoint_timer_query` through the Java GLES30 calls, with a fence-based estimate where it is missing.
 
-**Scene cut:** more than 30% of blocks badly matched (error above 12/255) AND regional histogram distance above 0.30. What is black in both pictures does not count.
+**Scene cut:** more than 25% of blocks badly matched (error above 12/255) AND regional histogram distance above 0.30. What is black in both pictures does not count.
 - The first limits (75% and 0.18) came from too few clips. They caught only 17 of 71 cuts in real footage, and 0 of 31 in a clip with black bars (section 12, M4).
 - On a cut, hold the nearest real frame.
 
@@ -295,8 +295,8 @@ The emulator dropped 80-90% of frames, so it can never judge smoothness.
 - The switch for smoothing sits in the player instead of a settings screen. Off still uses our own path, with real frames only.
 - GPU timers run for one frame per second, and never on Mali GPUs, where older drivers can crash. Every phone that supports present times also tells when the GPU had finished a picture; the report shows how much time that left. The governor should build on this.
 - An analysis can overwrite the motion field that an earlier draw still reads, so it starts with a barrier.
-- Scene cuts were checked on public test clips with 71 cuts marked by eye. A missed cut shows a torn mix of both scenes. With the new limits, and without counting black areas, 98 % of 500 random shot pairs at 640x360 are caught (60 % before) and 99 % with wide-screen bars (5 % before). The price is a few moments without smoothing: 3 of 1957 frame pairs in a film, more in fireworks and strobe light. Very dark scenes still lose a third of their cuts.
-- The first search did not see a small object that moves in front of a still background: on the coarsest level the background outvoted it, and the median erased the rest. The picture was then only a blend. Three repairs were compared on moving boxes, real pictures, pans, credits, fences, noise and cuts. With the chosen one, an object of 120 px at 1080p gains 6 to 9 dB, and no real 1080p clip lost more than 0.05 dB.
+- Scene cuts were checked on public test clips with 71 cuts marked by eye. A missed cut shows a torn mix of both scenes. The first limits caught 17 of them, the new ones all 71. Of 500 random shot pairs at 640x360, 97 % are caught (60 % before), 99 % with wide-screen bars (5 % before) and 88 % when dimmed to 30 % brightness (11 % before). The price is a few moments without smoothing: 2 of 1957 frame pairs in a film, more in fireworks, strobe light and flashes.
+- The first search did not see a small object that moves in front of a still background: on the coarsest level the background outvoted it, and the median erased the rest. The picture was then only a blend. Three repairs were compared on moving boxes, real pictures, pans, credits, fences, noise and cuts. With the chosen one, an object of 120 px at 1080p gains 6 dB or more, and no real 1080p clip lost more than 0.05 dB.
   - Price: the search reads about 20 % more at 1080p, and about 4.5 times as much for small videos, which is then like 1080p.
   - Still weak: fences and other repeating patterns that move, text that scrolls over a still picture, small objects with a repeating texture, and very fast pans in dark scenes (worse than before, but still 8 dB better than blending).
 - To look at on the phone: whether it looks smoother, halos around moving things, flicker, pictures per refresh, spare GPU time, and heat after 20 minutes. The timing report has a line for every minute.
