@@ -103,6 +103,7 @@ internal class VideoStage(
     private var warming = false
     private var compiled = false
     private var ready = false
+    private var settles = true
 
     /** Prepares the GPU and returns the surface the decoder draws into. */
     fun start(): Surface {
@@ -201,10 +202,14 @@ internal class VideoStage(
         handler?.post { if (loseContext) egl?.release() else guard { throw GlesException("Broken for a test") } }
     }
 
-    /** For tests: shows a computed picture at [t] between the one on screen and the next. Pause first. */
+    /**
+     * For tests: shows a computed picture at [t] between the one on screen and the next, and leaves
+     * it there. Pause first.
+     */
     internal fun mixForTest(t: Float) {
         handler?.post {
             guard {
+                settles = false
                 val (from, to) = ledger.choice()
                 draw(Shot(from, to, t), System.nanoTime())
             }
@@ -337,7 +342,7 @@ internal class VideoStage(
      * would be seen.
      */
     private fun settle(atNs: Long) {
-        val last = lastDrawn ?: return
+        val last = lastDrawn?.takeIf { settles } ?: return
         if (last.to != null && ledger.current === last.from && ledger.show(last.to)) draw(Shot(last.to), atNs)
     }
 

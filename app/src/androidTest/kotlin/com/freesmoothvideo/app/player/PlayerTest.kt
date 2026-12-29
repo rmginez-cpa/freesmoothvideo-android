@@ -20,6 +20,7 @@ import android.view.View
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.core.content.edit
+import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.C
@@ -73,7 +74,7 @@ class PlayerTest {
         waitForMovement()
         assertTrue(on { router.state.value.active })
         assertEquals(640 to 360, on { player().videoSize.run { width to height } })
-        assertTrue(on { status() }.startsWith(context.getString(R.string.player_smooth)))
+        waitFor("the status") { status() in listOf(getString(R.string.player_smooth_rate, "30"), getString(R.string.player_smoothed, "30")) }
         pauseAt(1500)
         val picture = picture()
         assertCorners(picture, Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW)
@@ -94,7 +95,8 @@ class PlayerTest {
         val edges = listOf(0f, 0.25f, 0.5f, 0.75f, 0.999f).map { t ->
             on { renderers.sink!!.stage.mixForTest(t) }
             Thread.sleep(700)
-            val picture = picture()
+            // As large as the video, because the screen of an emulator can be much smaller.
+            val picture = tryPicture(640, 360)!!
             assertCorners(picture, Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW)
             picture.edge()
         }
@@ -604,9 +606,9 @@ class PlayerTest {
 
     private fun picture(): Bitmap = tryPicture() ?: throw AssertionError("The screen has no picture")
 
-    private fun tryPicture(): Bitmap? {
+    private fun tryPicture(width: Int = 0, height: Int = 0): Bitmap? {
         val view = on { playerView.videoSurfaceView as SurfaceView }
-        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        val bitmap = if (width > 0) createBitmap(width, height) else createBitmap(view.width, view.height)
         val done = CountDownLatch(1)
         var result = -1
         PixelCopy.request(view, bitmap, { result = it; done.countDown() }, Handler(Looper.getMainLooper()))
