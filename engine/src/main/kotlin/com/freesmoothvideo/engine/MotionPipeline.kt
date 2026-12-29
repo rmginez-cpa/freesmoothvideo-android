@@ -13,11 +13,32 @@ class Output(
     val visibleWidth: Int = width,
 )
 
+/** The compiled shaders of one [Tier]. Any number of pipelines of any size can use them. */
+class MotionShaders(private val gl: Gles, val tier: Tier) {
+    internal val copy = render("copy.frag")
+    internal val luma = render("luma.frag")
+    internal val downsample = render("downsample.frag")
+    internal val search = compute("search.comp", "STEP" to tier.sampleStep)
+    internal val median = compute("median.comp")
+    internal val verdict = compute("verdict.comp")
+    internal val warp = render("warp.frag", "OVERLAPPED" to if (tier.overlapped) 1 else 0)
+
+    fun release() = listOf(copy, luma, downsample, search, median, verdict, warp).forEach { it.release() }
+
+    private fun render(name: String, vararg defines: Pair<String, Int>) =
+        Program(gl, gl.renderProgram(Shaders.load("fullscreen.vert"), Shaders.load(name, *defines)))
+
+    private fun compute(name: String, vararg defines: Pair<String, Int>) =
+        Program(gl, gl.computeProgram(Shaders.load(name, *defines)))
+}
+
 /**
  * Creates pictures between two video frames.
  *
  * Per frame: [import] a picture or draw into [Frame.framebuffer], then [prepare].
  * Per pair: [analyse]. Per output picture: [draw], as often as needed.
+ *
+ * @param shared shaders that stay in use elsewhere. Without them the pipeline compiles its own.
  */
 class MotionPipeline(
     private val gl: Gles,
@@ -25,6 +46,7 @@ class MotionPipeline(
     val height: Int,
     val tier: Tier,
     private val listener: StageListener? = null,
+    private val shared: MotionShaders? = null,
 ) {
     /** One video frame with its brightness pyramid. */
     inner class Frame internal constructor() {
@@ -48,16 +70,11 @@ class MotionPipeline(
     private val fields: IntArray
     private val verdict: Int
 
-    private val copyProgram: Program
-    private val lumaProgram: Program
-    private val downsampleProgram: Program
-    private val searchProgram: Program
-    private val medianProgram: Program
-    private val verdictProgram: Program
-    private val warpProgram: Program
+    private val shaders: MotionShaders
 
     init {
-        require(width >= 64 && height >= 64) { "Video is too small to smooth: ${width}x$height" }
+        require(fits(width, height)) { "Video is too small to smooth: ${width}x$height" }
+        require(shared == null || shared.tier == tier)
         // Small videos get fewer levels, so the coarsest one still holds a few blocks.
         var count = 5
         while (count > tier.finestLevel + 2 && (minOf(width, height) shr (count - 1)) < 32) count--
@@ -68,13 +85,7 @@ class MotionPipeline(
             levelWidth[i] = if (i == 0) width else (levelWidth[i - 1] + 1) / 2
             levelHeight[i] = if (i == 0) height else (levelHeight[i - 1] + 1) / 2
         }
-        copyProgram = render("copy.frag")
-        lumaProgram = render("luma.frag")
-        downsampleProgram = render("downsample.frag")
-        warpProgram = render("warp.frag", "OVERLAPPED" to if (tier.overlapped) 1 else 0)
-        searchProgram = compute("search.comp", "STEP" to tier.sampleStep)
-        medianProgram = compute("median.comp")
-        verdictProgram = compute("verdict.comp")
+        shaders = shared ?: MotionShaders(gl, tier)
         rawFields = IntArray(levels) { fieldTexture(it) }
         fields = IntArray(levels) { fieldTexture(it) }
         verdict = gl.texture(1, 1, TextureFormat.RGBA16F, linear = false)
@@ -85,17 +96,17 @@ class MotionPipeline(
 
     /** Copies [source], which must have the video's size, into [frame]. */
     fun import(source: Int, frame: Frame) = timed(Stage.IMPORT) {
-        copyProgram.use()
+        shaders.copy.use()
         gl.bindTexture(0, source)
         gl.draw(frame.framebuffer, 0, 0, width, height)
     }
 
     /** Builds the brightness pyramid after the frame's picture has been drawn. */
     fun prepare(frame: Frame) = timed(Stage.PYRAMID) {
-        lumaProgram.use()
+        shaders.luma.use()
         gl.bindTexture(0, frame.texture)
         gl.draw(frame.lumaTargets[0], 0, 0, width, height)
-        downsampleProgram.use()
+        shaders.downsample.use()
         for (i in 1 until levels) {
             gl.bindTexture(0, frame.luma[i - 1])
             gl.draw(frame.lumaTargets[i], 0, 0, levelWidth[i], levelHeight[i])
@@ -104,23 +115,25 @@ class MotionPipeline(
 
     /** Finds the motion from [a] to [b] and whether there is a scene cut between them. */
     fun analyse(a: Frame, b: Frame) = timed(Stage.SEARCH) {
+        // The GPU may still be drawing a picture with the results of the pair before.
+        gl.beforeOverwriting()
         for (level in levels - 1 downTo tier.finestLevel) {
-            searchProgram.use()
+            shaders.search.use()
             gl.bindTexture(0, a.luma[level])
             gl.bindTexture(1, b.luma[level])
             // The shader ignores the parent on the coarsest level, but the unit must hold
             // something that is not being written.
             gl.bindTexture(2, if (level == levels - 1) verdict else fields[level + 1])
-            searchProgram.set("coarsest", if (level == levels - 1) 1 else 0)
-            searchProgram.set("refineSteps", if (level == tier.finestLevel) 3 else 2)
+            shaders.search.set("coarsest", if (level == levels - 1) 1 else 0)
+            shaders.search.set("refineSteps", if (level == tier.finestLevel) 3 else 2)
             val groupsX = groups(gridWidth(level), 4)
             val groupsY = groups(gridHeight(level), 4)
             gl.compute(rawFields[level], TextureFormat.RGBA16F, groupsX, groupsY)
-            medianProgram.use()
+            shaders.median.use()
             gl.bindTexture(0, rawFields[level])
             gl.compute(fields[level], TextureFormat.RGBA16F, groupsX, groupsY)
         }
-        verdictProgram.use()
+        shaders.verdict.use()
         val small = minOf(3, levels - 1)
         gl.bindTexture(0, fields[tier.finestLevel])
         gl.bindTexture(1, a.luma[small])
@@ -133,16 +146,16 @@ class MotionPipeline(
      * At 0 and 1 this is the real frame, unaltered.
      */
     fun draw(a: Frame, b: Frame, t: Float, output: Output) = timed(Stage.WARP) {
-        warpProgram.use()
+        shaders.warp.use()
         gl.bindTexture(0, a.texture)
         gl.bindTexture(1, b.texture)
         gl.bindTexture(2, fields[tier.finestLevel])
         gl.bindTexture(3, verdict)
-        warpProgram.set("t", t)
-        warpProgram.set("origin", output.x.toFloat(), output.y.toFloat())
-        warpProgram.set("scale", width.toFloat() / output.width, height.toFloat() / output.height)
-        warpProgram.set("flip", if (output.flip) 1 else 0)
-        warpProgram.set("fieldScale", (1 shl tier.finestLevel).toFloat())
+        shaders.warp.set("t", t)
+        shaders.warp.set("origin", output.x.toFloat(), output.y.toFloat())
+        shaders.warp.set("scale", width.toFloat() / output.width, height.toFloat() / output.height)
+        shaders.warp.set("flip", if (output.flip) 1 else 0)
+        shaders.warp.set("fieldScale", (1 shl tier.finestLevel).toFloat())
         gl.draw(output.framebuffer, output.x, output.y, output.visibleWidth, output.height)
     }
 
@@ -163,7 +176,7 @@ class MotionPipeline(
     fun readVerdict(): Verdict = readTexture(verdict, 1, 1).let { Verdict(it[0] > 0.5f, it[1], it[2]) }
 
     fun release() {
-        listOf(copyProgram, lumaProgram, downsampleProgram, searchProgram, medianProgram, verdictProgram, warpProgram).forEach { it.release() }
+        if (shared == null) shaders.release()
         rawFields.forEach(gl::deleteTexture)
         fields.forEach(gl::deleteTexture)
         gl.deleteTexture(verdict)
@@ -180,12 +193,6 @@ class MotionPipeline(
         listener?.end()
     }
 
-    private fun render(name: String, vararg defines: Pair<String, Int>) =
-        Program(gl, gl.renderProgram(Shaders.load("fullscreen.vert"), Shaders.load(name, *defines)))
-
-    private fun compute(name: String, vararg defines: Pair<String, Int>) =
-        Program(gl, gl.computeProgram(Shaders.load(name, *defines)))
-
     private fun fieldTexture(level: Int) =
         gl.texture(gridWidth(level), gridHeight(level), TextureFormat.RGBA16F, linear = true)
 
@@ -193,8 +200,10 @@ class MotionPipeline(
     private fun gridHeight(level: Int) = groups(levelHeight[level], BLOCK)
     private fun groups(size: Int, group: Int) = (size + group - 1) / group
 
-    private companion object {
-        const val BLOCK = 8
+    companion object {
+        private const val BLOCK = 8
+
+        fun fits(width: Int, height: Int) = width >= 64 && height >= 64
     }
 }
 

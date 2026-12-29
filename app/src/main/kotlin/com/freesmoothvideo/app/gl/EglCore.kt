@@ -28,10 +28,12 @@ class EglCore {
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 0,
             EGL14.EGL_NONE,
         )
-        val configs = arrayOfNulls<EGLConfig>(1)
+        val configs = arrayOfNulls<EGLConfig>(100)
         val count = IntArray(1)
-        check(EGL14.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0) && count[0] > 0, "eglChooseConfig")
-        config = configs[0]!!
+        check(EGL14.eglChooseConfig(display, attributes, 0, configs, 0, configs.size, count, 0) && count[0] > 0, "eglChooseConfig")
+        // Those with more than 8 bits come first, but they cost more and the video has no use for them.
+        val fitting = configs.take(count[0]).filterNotNull()
+        config = fitting.firstOrNull { bits(it) == listOf(8, 8, 8, 0) } ?: fitting.firstOrNull { bits(it).take(3) == listOf(8, 8, 8) } ?: fitting.first()
         context = EGL14.eglCreateContext(
             display, config, EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL15.EGL_CONTEXT_MAJOR_VERSION, 3, EGL15.EGL_CONTEXT_MINOR_VERSION, 1, EGL14.EGL_NONE), 0,
@@ -94,6 +96,12 @@ class EglCore {
         if (offscreen != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, offscreen)
         EGL14.eglDestroyContext(display, context)
         // The display stays initialised: Android's own UI shares it.
+    }
+
+    private fun bits(config: EGLConfig) = listOf(EGL14.EGL_RED_SIZE, EGL14.EGL_GREEN_SIZE, EGL14.EGL_BLUE_SIZE, EGL14.EGL_ALPHA_SIZE).map {
+        val value = IntArray(1)
+        EGL14.eglGetConfigAttrib(display, config, it, value, 0)
+        value[0]
     }
 
     private fun check(ok: Boolean, call: String) {

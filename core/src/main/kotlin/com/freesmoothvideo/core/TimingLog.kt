@@ -12,13 +12,14 @@ import kotlin.math.roundToLong
 class TimingLog(private val clock: SteadyClock) {
     /** A picture on its way to the screen. */
     class Sent internal constructor(
-        internal val run: Int, internal val hz: Double, internal val speed: Double, internal val mediaUs: Double, internal val targetNs: Long,
+        internal val run: Int, internal val hz: Double, internal val speed: Double, internal val smoothed: Boolean,
+        internal val mediaUs: Double, internal val targetNs: Long,
     ) {
-        internal val conditions get() = Conditions(hz.roundToInt(), speed)
+        internal val conditions get() = Conditions(hz.roundToInt(), speed, smoothed)
     }
 
     /** What decides how long a picture should stay. */
-    internal data class Conditions(val hz: Int, val speed: Double)
+    internal data class Conditions(val hz: Int, val speed: Double, val smoothed: Boolean)
 
     /** What the player's position did after a start, compared with a perfect clock. */
     private class Trace(val reason: String, val startNs: Long, val speed: Double) {
@@ -29,10 +30,14 @@ class TimingLog(private val clock: SteadyClock) {
     private val holds = LinkedHashMap<Conditions, MutableMap<Int, Int>>()
     private val lateMs = Spread()
     private val soundMs = Spread()
+    private val spareMs = Spread()
+    private val spareSmoothedMs = Spread()
     private val reportGapMs = Spread()
     private val reportMs = Spread()
     private val traces = ArrayDeque<Trace>()
     private val screen = ArrayDeque<String>()
+    private val gpuMs = LinkedHashMap<String, Spread>()
+    private val minutes = ArrayList<String>()
     private var beganNs = 0L
     private var run = 0
     private var hz = 0.0
@@ -45,6 +50,19 @@ class TimingLog(private val clock: SteadyClock) {
     private var lastShown: Sent? = null
     private var lastShownNs = 0L
     private var lastReportNs = 0L
+    private var real = 0
+
+    /** Pictures drawn that are not in the video. */
+    var computed = 0
+        @Synchronized get
+        private set
+
+    // Since the last full minute
+    private var minuteGpuMs = 0.0
+    private var minuteFrames = 0
+    private var minuteTimed = 0
+    private var minuteComputed = 0
+    private var minuteMissed = 0
 
     /** Playback starts here, or goes on differently, for example after a seek. */
     @Synchronized
@@ -98,13 +116,52 @@ class TimingLog(private val clock: SteadyClock) {
         if (picture != null) locks[picture.lock.ordinal]++
     }
 
-    /** A picture leaves for the screen. The clock knows since when a new speed is really heard. */
+    /**
+     * A picture leaves for the screen. The clock knows since when a new speed is really heard.
+     * @param smoothed whether pictures are being computed now
+     * @param computed whether this one was
+     */
     @Synchronized
-    fun sent(frame: TimedFrame, targetNs: Long) = Sent(run, hz, clock.speed, frame.timeUs, targetNs)
+    fun sent(mediaUs: Double, targetNs: Long, smoothed: Boolean = false, computed: Boolean = false): Sent {
+        if (computed) this.computed++ else real++
+        return Sent(run, hz, clock.speed, smoothed, mediaUs, targetNs)
+    }
 
-    /** It was really shown at [timeNs], or never if that is null. A picture that was drawn twice counts once. */
+    /** The GPU needed this long for one [step], in one of the frames that are timed. */
     @Synchronized
-    fun shown(picture: Sent, timeNs: Long?) {
+    fun gpu(step: String, ms: Double) {
+        gpuMs.getOrPut(step) { Spread(0.05) }.add(ms)
+        minuteGpuMs += ms
+    }
+
+    /**
+     * A frame of the video has come from the decoder.
+     * @param timed whether [gpu] will tell what the work until the next frame costs
+     */
+    @Synchronized
+    fun frame(timed: Boolean = false) {
+        minuteFrames++
+        if (timed) minuteTimed++
+    }
+
+    /** Call after every minute of playback. [heat] is how the phone feels. */
+    @Synchronized
+    fun minute(heat: String) {
+        val gpu = if (minuteTimed == 0) "" else "GPU %.1f ms per frame, ".format(Locale.US, minuteGpuMs / minuteTimed)
+        minutes += "$minuteFrames frames, ${computed - minuteComputed} computed, ${missed - minuteMissed} refreshes missed, $gpu$heat"
+        minuteGpuMs = 0.0
+        minuteFrames = 0
+        minuteTimed = 0
+        minuteComputed = computed
+        minuteMissed = missed
+    }
+
+    /**
+     * It was really shown at [timeNs], or never if that is null. The GPU had finished it at [readyNs], if known.
+     * A picture that was drawn twice counts once.
+     */
+    @Synchronized
+    fun shown(picture: Sent, timeNs: Long?, readyNs: Long? = null) {
         if (picture === lastShown) return
         if (timeNs == null) {
             replaced++
@@ -118,6 +175,7 @@ class TimingLog(private val clock: SteadyClock) {
                 val refreshes = ((timeNs - lastShownNs) * picture.hz / 1e9).roundToInt()
                 holds.getOrPut(picture.conditions, ::sortedMapOf).merge(refreshes, 1, Int::plus)
             }
+            if (readyNs != null) (if (picture.smoothed) spareSmoothedMs else spareMs).add((picture.targetNs - readyNs) / 1e6)
             lateMs.add((timeNs - picture.targetNs) / 1e6)
             // Read once: the player may stop the clock at any moment.
             val soundUs = clock.mediaUsAt(timeNs)
@@ -138,12 +196,18 @@ class TimingLog(private val clock: SteadyClock) {
             add("This phone does not say when pictures were really shown")
         } else {
             for ((at, counts) in holds) {
-                add("Refreshes each picture stayed at ${at.hz} Hz, speed ${at.speed}: " + counts.entries.joinToString { (refreshes, times) -> "$refreshes: $times times" })
+                add("Refreshes each picture stayed at ${at.hz} Hz, speed ${at.speed}${if (at.smoothed) ", smoothed" else ""}: " + counts.entries.joinToString { (refreshes, times) -> "$refreshes: $times times" })
             }
             add("Shown after the planned time: $lateMs")
             add("Picture ahead of the sound: $soundMs")
+            add("GPU finished ahead of the planned time: $spareMs")
+            add("The same while smoothing: $spareSmoothedMs")
         }
         if (known + replaced > 0) add("Pictures the system replaced before showing them: $replaced")
+        add("Pictures drawn: $real from the video, $computed computed")
+        for ((step, ms) in gpuMs) add("GPU time for ${step.lowercase()}: $ms")
+        // A long film has too many of them. The first ones and the last ones say the most.
+        for ((n, minute) in minutes.withIndex()) if (n < 30 || n >= minutes.size - 10) add("Minute ${n + 1}: $minute")
         add("Time between position reports: $reportGapMs")
         add("Position reports ahead of our clock: $reportMs")
         for (trace in traces) add("Position after ${trace.reason} (ms: ms ahead): " + trace.points.joinToString(" ") { (at, ahead) -> "$at:$ahead" })
@@ -154,15 +218,15 @@ class TimingLog(private val clock: SteadyClock) {
         if (screen.size > 30) screen.removeFirst()
     }
 
-    /** Counts values in steps of half a millisecond, so that hours of playback need no more memory. */
-    private class Spread {
+    /** Counts values in steps of [stepMs], so that hours of playback need no more memory. */
+    private class Spread(private val stepMs: Double = 0.5) {
         private val counts = IntArray(801)
         private var total = 0
         private var least = Double.MAX_VALUE
         private var most = -Double.MAX_VALUE
 
         fun add(ms: Double) {
-            counts[(ms * 2).roundToInt().coerceIn(-400, 400) + 400]++
+            counts[(ms / stepMs).roundToInt().coerceIn(-400, 400) + 400]++
             total++
             least = minOf(least, ms)
             most = maxOf(most, ms)
@@ -170,7 +234,7 @@ class TimingLog(private val clock: SteadyClock) {
 
         private fun at(share: Double): Double {
             var left = ((total - 1) * share).roundToInt()
-            return (counts.indices.first { left -= counts[it]; left < 0 } - 400) / 2.0
+            return (counts.indices.first { left -= counts[it]; left < 0 } - 400) * stepMs
         }
 
         override fun toString() =

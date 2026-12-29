@@ -2,6 +2,7 @@
 
 package com.freesmoothvideo.app.player
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
@@ -18,6 +19,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.widget.TextView
 import androidx.annotation.OptIn
+import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.C
@@ -58,6 +60,7 @@ class PlayerTest {
     fun close() {
         shell("settings put global animator_duration_scale 1")
         PlayerActivity.decoders = MediaCodecSelector.DEFAULT
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit(commit = true) { clear() }
         if (::scenario.isInitialized) scenario.close()
     }
 
@@ -75,6 +78,59 @@ class PlayerTest {
         val picture = picture()
         assertCorners(picture, Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW)
         assertTrue("Grey is ${picture.at(0.5f, 0.1f).toHex()}", distance(picture.at(0.5f, 0.1f), Color.rgb(128, 128, 128)) <= 4)
+    }
+
+    @Test
+    fun computesPicturesInBetween() {
+        open("30fps.mp4")
+        waitFor("smoothing") { router.state.value.smoothing && computed() >= 5 }
+        waitFor("the status") { status() == getString(R.string.player_smoothed, "30") }
+        // Wherever a pause falls, it leaves a real picture and not a computed one.
+        on { player().pause() }
+        waitFor("the frame after") { renderers.sink!!.stage.showsRealPicture }
+
+        pauseAt(1500)
+        waitFor("the next picture") { renderers.sink!!.ledger.choice().size > 1 }
+        val edges = listOf(0f, 0.25f, 0.5f, 0.75f, 0.999f).map { t ->
+            on { renderers.sink!!.stage.mixForTest(t) }
+            Thread.sleep(700)
+            val picture = picture()
+            assertCorners(picture, Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW)
+            picture.edge()
+        }
+        val whole = edges.last() - edges.first()
+        assertTrue("The box moves $whole pixels, $edges", whole in 5f..9f)
+        for ((n, edge) in edges.withIndex()) assertEquals("$edges", edges.first() + whole * n / 4, edge, 1.2f)
+    }
+
+    @Test
+    fun smoothingCanBeSwitchedOff() {
+        open("30fps.mp4")
+        on { player().repeatMode = Player.REPEAT_MODE_ONE }
+        waitFor("smoothing") { router.state.value.smoothing && computed() >= 3 }
+        on { findViewById<View>(R.id.smoothing).performClick() }
+        waitFor("the end of smoothing") { !router.state.value.smoothing }
+        assertEquals(context.getString(R.string.player_smoothing_off, "30"), on { status() })
+        val before = on { computed() }
+        waitForPictures(10)
+        waitForMovement()
+        assertEquals("only real pictures", before, on { computed() })
+        scenario.close()
+
+        // It is remembered, and can be changed while paused.
+        open("30fps.mp4")
+        waitForPictures(10)
+        assertEquals(0, on { computed() })
+        on {
+            player().pause()
+            findViewById<View>(R.id.smoothing).performClick()
+            player().play()
+        }
+        waitFor("smoothing again") { router.state.value.smoothing && computed() >= 3 }
+        // Every refresh has a picture of its own at double speed.
+        on { player().setPlaybackSpeed(2f) }
+        waitFor("no smoothing") { !router.state.value.smoothing && status() == getString(R.string.player_fast_enough) }
+        assertFalse(on { router.failed })
     }
 
     @Test
@@ -481,6 +537,7 @@ class PlayerTest {
 
     private fun PlayerActivity.player(): ExoPlayer = player!!
     private fun PlayerActivity.shown() = renderers.sink!!.stage.drawn
+    private fun PlayerActivity.computed() = renderers.sink!!.log.computed
     private fun PlayerActivity.status() = findViewById<TextView>(R.id.status).text.toString()
 
     private fun PlayerActivity.video(enabled: Boolean) {
@@ -558,6 +615,16 @@ class PlayerTest {
 
     /** Where the white box starts, as if the picture were 640 wide. */
     private fun Bitmap.box() = (0 until 640 step 2).firstOrNull { distance(at(it / 640f, 0.5f), Color.WHITE) < 40 }
+
+    /** The same in fractions of a pixel, from how bright each point on the way is. */
+    private fun Bitmap.edge(): Float {
+        val box = box()!!
+        val row = (0 until width).map { Color.green(getPixel(it, height / 2)) }
+        val at = (box * width / 640).coerceIn(1, width - 1)
+        val right = (at until width).first { row[it] > 190 }
+        val share = (190f - row[right - 1]) / (row[right] - row[right - 1])
+        return (right - 1 + share) * 640 / width
+    }
 
     private fun Bitmap.at(x: Float, y: Float) = getPixel((x * width).toInt().coerceIn(0, width - 1), (y * height).toInt().coerceIn(0, height - 1))
     private fun Int.toHex() = Integer.toHexString(this)

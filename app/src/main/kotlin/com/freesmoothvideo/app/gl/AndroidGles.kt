@@ -98,8 +98,10 @@ class AndroidGles : Gles {
     override fun compute(output: Int, format: TextureFormat, groupsX: Int, groupsY: Int) {
         glBindImageTexture(0, output, 0, false, 0, GL_WRITE_ONLY, internal(format))
         glDispatchCompute(groupsX, groupsY, 1)
-        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT or GL_FRAMEBUFFER_BARRIER_BIT)
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT)
     }
+
+    override fun beforeOverwriting() = glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
 
     override fun readRgba8(framebuffer: Int, width: Int, height: Int, into: ByteBuffer) {
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer)
@@ -108,12 +110,16 @@ class AndroidGles : Gles {
 
     override fun readFloats(framebuffer: Int, width: Int, height: Int): FloatArray {
         val buffer = ByteBuffer.allocateDirect(width * height * 16).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT)
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer)
         glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, buffer)
         return FloatArray(width * height * 4).also { buffer.get(it) }
     }
 
     override fun finish() = glFinish()
+
+    /** Lets the GPU begin with what it was given so far. Without this it may wait for the next picture. */
+    fun flush() = glFlush()
 
     override fun checkErrors(where: String) {
         val error = glGetError()

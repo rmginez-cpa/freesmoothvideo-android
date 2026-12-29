@@ -5,10 +5,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TimingLogTest {
-    private class Frame(override val timeUs: Double) : TimedFrame {
-        override val intervalUs = 0.0
-    }
-
     private val clock = SteadyClock()
     private val log = TimingLog(clock)
     private fun line(start: String) = log.lines().single { it.startsWith(start) }
@@ -26,7 +22,7 @@ class TimingLogTest {
             val at = startNs + i * 4 * 8_333_333L
             log.refresh(8_333_333.0, 2, null, at)
             // Every tenth one comes a refresh late.
-            log.shown(log.sent(Frame((at - startNs) / 1000.0 + aheadMs * 1000), at), at + if (i % 10 == 9) 8_333_333 else 0)
+            log.shown(log.sent((at - startNs) / 1000.0 + aheadMs * 1000, at), at + if (i % 10 == 9) 8_333_333 else 0)
         }
     }
 
@@ -60,7 +56,7 @@ class TimingLogTest {
             for (n in 0L..9) {
                 val at = run * 10_000_000_000L + n * 33_333_333
                 log.refresh(1e9 / hz, 0, null, at)
-                log.shown(log.sent(Frame(0.0), at), at)
+                log.shown(log.sent(0.0, at), at)
             }
         }
         assertEquals(
@@ -85,7 +81,7 @@ class TimingLogTest {
             val speed = if (ms < 2500) 1 else 2
             positionUs += 10_000 * speed
             // 25 fps, as it should be at each speed.
-            if (ms % (40 / speed) == 0L) log.shown(log.sent(Frame(positionUs), ms * 1_000_000), ms * 1_000_000)
+            if (ms % (40 / speed) == 0L) log.shown(log.sent(positionUs, ms * 1_000_000), ms * 1_000_000)
         }
         val holds = log.lines().filter { it.startsWith("Refreshes each") }.map { it.substringAfter("stayed at ") }
         assertEquals("$holds", 2, holds.size)
@@ -102,7 +98,7 @@ class TimingLogTest {
         val sent = List(90) { n ->
             val at = n * 33_333_333L
             log.refresh(if (n in 30 until 60) 1e9 / 60 else 1e9 / 120, 0, null, at)
-            (log.sent(Frame(at / 1000.0), at) to at)
+            (log.sent(at / 1000.0, at) to at)
         }
         for ((picture, at) in sent) log.shown(picture, at)
         val holds = log.lines().filter { it.startsWith("Refreshes each") }.map { it.substringAfter("stayed at ") }
@@ -114,14 +110,14 @@ class TimingLogTest {
         clock.start()
         log.start("start", 1.0, 0)
         log.refresh(1e9 / 60, 0, null, 0)
-        val pictures = List(4) { log.sent(Frame(it * 33_333.0), it * 33_333_333L) }
+        val pictures = List(4) { log.sent(it * 33_333.0, it * 33_333_333L) }
         for ((n, picture) in pictures.withIndex()) {
             log.shown(picture, n * 33_333_333L)
             if (n == 1) log.shown(picture, n * 33_333_333L + 16_666_667)
             if (n == 2) log.shown(picture, null)
         }
         assertEquals("Refreshes each picture stayed at 60 Hz, speed 1.0: 2: 3 times", line("Refreshes each"))
-        assertEquals("Pictures the system replaced before showing them: 0", line("Pictures"))
+        assertEquals("Pictures the system replaced before showing them: 0", line("Pictures the"))
     }
 
     @Test
@@ -137,7 +133,7 @@ class TimingLogTest {
         clock.start()
         log.start("start", 1.0, 0)
         log.position(5.0, 0)
-        repeat(3) { log.shown(log.sent(Frame(0.0), 0), it.toLong()) }
+        repeat(3) { log.shown(log.sent(0.0, 0), it.toLong()) }
         assertTrue(line("Picture ahead").endsWith("unknown"))
     }
 
@@ -159,9 +155,40 @@ class TimingLogTest {
         log.mode(120f, 1_050_000_000)
         for (i in 0L..9) log.refresh(1e9 / 120, 0, null, 1_100_000_000 + i)
         log.refresh(1e9 / 60, 0, null, 2_500_000_000)
-        log.shown(log.sent(Frame(0.0), 0), null)
+        log.shown(log.sent(0.0, 0), null)
         assertEquals("Screen (seconds since the start): 0.0 asked for 60, 0.1 screen at 120, 0.1 called at 120.0 Hz, 1.5 called at 60.0 Hz", line("Screen"))
-        assertEquals("Pictures the system replaced before showing them: 1", line("Pictures"))
+        assertEquals("Pictures the system replaced before showing them: 1", line("Pictures the"))
         assertEquals("This phone does not say when pictures were really shown", line("This phone"))
+    }
+
+    @Test
+    fun `tells what smoothing did and what it cost`() {
+        clock.start()
+        log.start("start", 1.0, 0)
+        for (n in 0L until 240) {
+            val at = n * 16_666_667
+            if (n == 120L) log.minute("32.0 C")
+            log.refresh(1e9 / 60, if (n < 200) 1 else 4, null, at)
+            // Only the first frame of each ten is timed.
+            if (n % 2 == 0L) log.frame(timed = n % 20 == 0L)
+            if (n % 20 == 0L) log.gpu("SEARCH", 2.0)
+            if (n % 20 == 1L) log.gpu("WARP", 1.25)
+            log.shown(log.sent(at / 1000.0, at, smoothed = true, computed = n % 2 == 1L), at, readyNs = at - 9_000_000)
+        }
+        log.minute("33.5 C")
+        assertEquals("Refreshes each picture stayed at 60 Hz, speed 1.0, smoothed: 1: 239 times", line("Refreshes each"))
+        assertEquals("Pictures drawn: 120 from the video, 120 computed", line("Pictures drawn"))
+        assertTrue(line("The same while"), "smoothing: 9.0 ms (" in line("The same while"))
+        assertTrue(line("GPU finished").endsWith("unknown"))
+        assertTrue(line("GPU time for warp"), "warp: 1.3 ms (" in line("GPU time for warp"))
+        assertEquals("Minute 1: 60 frames, 60 computed, 1 refreshes missed, GPU 3.3 ms per frame, 32.0 C", line("Minute 1"))
+        assertEquals("Minute 2: 60 frames, 60 computed, 3 refreshes missed, GPU 3.3 ms per frame, 33.5 C", line("Minute 2"))
+    }
+
+    @Test
+    fun `a long film keeps the first and the last minutes`() {
+        repeat(120) { log.minute("") }
+        val numbers = log.lines().filter { it.startsWith("Minute") }.map { it.substringAfter(' ').substringBefore(':').toInt() }
+        assertEquals((1..30) + (111..120), numbers)
     }
 }

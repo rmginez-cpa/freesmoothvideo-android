@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.freesmoothvideo.app.BuildConfig
+import com.freesmoothvideo.app.PhoneHealth
 import com.freesmoothvideo.app.R
 import com.freesmoothvideo.app.describePhone
 import com.freesmoothvideo.app.fillDarkScreen

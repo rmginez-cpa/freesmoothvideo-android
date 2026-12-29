@@ -8,7 +8,9 @@ import com.freesmoothvideo.engine.StageListener
  * Measures how long the GPU works on each [Stage] with GL_EXT_disjoint_timer_query.
  * Results arrive some frames later, so read them with [poll]. GL thread only.
  */
-class GpuTimer(val supported: Boolean) : StageListener {
+class GpuTimer(gl: AndroidGles) : StageListener {
+    val supported = "GL_EXT_disjoint_timer_query" in gl.extensions && !gl.renderer.contains("Mali") && hasCounter()
+
     /** Set to false to leave out work that should not be measured. */
     var enabled = true
 
@@ -63,6 +65,10 @@ class GpuTimer(val supported: Boolean) : StageListener {
     }
 
     private companion object {
+        // Older drivers for Mali GPUs can crash when these timers are used during normal drawing.
+        fun hasCounter() = IntArray(1).also { glGetQueryiv(TIME_ELAPSED, QUERY_COUNTER_BITS, it, 0) }[0] > 0
+
+        const val QUERY_COUNTER_BITS = 0x8864
         const val TIME_ELAPSED = 0x88BF
         const val GPU_DISJOINT = 0x8FBB
         const val MAX_WAITING = 512

@@ -67,6 +67,10 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
     /** The measured time between two refreshes. */
     val refreshPeriodNs get() = screen.step
 
+    /** How far the video moves from one picture to the next. */
+    var stepUs = 0.0
+        private set
+
     /** Refreshes that went by without a call during playback, once their spacing is known. */
     var missed = 0
         private set
@@ -117,6 +121,7 @@ class Pacer<F : TimedFrame>(private val clock: SteadyClock, refreshPeriodNs: Dou
 
         val speed = clock.speed
         val refresh = screen.step / 1000 * speed
+        stepUs = perPicture * refresh
         val passed = if (held) perPicture * refresh else max(0.0, screen.at - playheadNs) / 1000 * speed
         val expected = if (playhead.isNaN()) now else playhead + passed
         held = false

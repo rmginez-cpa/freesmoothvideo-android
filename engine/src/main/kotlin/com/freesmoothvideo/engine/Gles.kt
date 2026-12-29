@@ -34,6 +34,9 @@ interface Gles {
     /** Runs a compute program that writes image unit 0, then makes the result readable as a texture. */
     fun compute(output: Int, format: TextureFormat, groupsX: Int, groupsY: Int)
 
+    /** Call before [compute] writes to textures that earlier work may still be reading. */
+    fun beforeOverwriting()
+
     fun readRgba8(framebuffer: Int, width: Int, height: Int, into: ByteBuffer)
     fun readFloats(framebuffer: Int, width: Int, height: Int): FloatArray
 

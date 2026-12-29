@@ -45,6 +45,9 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
     // A paused player sleeps for up to a second, and the picture stays hidden until it hears of it.
     internal val stage = VideoStage(display, ledger, clock, log, { listener.onFrameAvailableForRendering() }) { failure = it }
 
+    /** Whether to compute pictures between those of the video. Can be changed at any time. */
+    var smoothing by stage::wanted
+
     /** Called just before the player hears of the first picture. */
     var beforeFirstPicture = {}
 
@@ -188,6 +191,8 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
         val at = now - ageNs + 500_000
         clock.report(positionUs.toDouble(), at)
         if (clock.started) log.position(positionUs.toDouble(), at)
+        stage.frameRate = frameRate
+        router.smoothing(stage.smoothing)
         askForRefreshRate()
         ledger.hasRoom(now) // Also gives up on pictures that never came.
         stage.nudge()
@@ -231,11 +236,12 @@ class SmoothSink(context: Context, private val router: SmoothRouter, private val
         if (!ledger.hasShown) ledger.firstPicture(FrameLedger.First.AT_ONCE)
     }
 
+    private val frameRate get() = (meter.rate ?: format.frameRate.takeIf { it > 0 })?.toDouble()
+
     /** Only here, because Media3's other renderer clears the request on every new surface first. */
     private fun askForRefreshRate() {
         if (clock.started) {
-            val rate = meter.rate ?: format.frameRate.takeIf { it > 0 } ?: return
-            refreshRate.update(rate.toDouble(), speed.toDouble())
+            refreshRate.update(frameRate ?: return, speed.toDouble())
         } else if (SystemClock.elapsedRealtime() - stoppedMs > PAUSE_MS) {
             refreshRate.clear()
         }

@@ -34,6 +34,21 @@ Java_com_freesmoothvideo_app_gl_PresentFeedback_nextFrameId(JNIEnv *env, jclass 
     return (jlong)id;
 }
 
+// When the GPU had finished the picture, in nanoseconds, or -1 where the phone does not say.
+JNIEXPORT jlong JNICALL
+Java_com_freesmoothvideo_app_gl_PresentFeedback_readyTime(JNIEnv *env, jclass type, jlong display, jlong surface, jlong id) {
+    (void)env; (void)type;
+    const EGLint name = EGL_RENDERING_COMPLETE_TIME_ANDROID;
+    EGLDisplay d = (EGLDisplay)(intptr_t)display;
+    EGLSurface s = (EGLSurface)(intptr_t)surface;
+    EGLnsecsANDROID time = EGL_TIMESTAMP_INVALID_ANDROID;
+    if (getSupported(d, s, name) && !getTimestamps(d, s, (EGLuint64KHR)id, 1, &name, &time)) {
+        eglGetError();
+        return -1;
+    }
+    return (jlong)time;
+}
+
 // The present time in nanoseconds, -2 while not known yet, or -1 when it will never be known.
 JNIEXPORT jlong JNICALL
 Java_com_freesmoothvideo_app_gl_PresentFeedback_presentTime(JNIEnv *env, jclass type, jlong display, jlong surface, jlong id) {

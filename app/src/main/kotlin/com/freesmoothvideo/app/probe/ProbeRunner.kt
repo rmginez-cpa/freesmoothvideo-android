@@ -3,6 +3,7 @@ package com.freesmoothvideo.app.probe
 import android.os.SystemClock
 import android.view.Display
 import android.view.Surface
+import com.freesmoothvideo.app.PhoneHealth
 import com.freesmoothvideo.app.gl.AndroidGles
 import com.freesmoothvideo.app.gl.EglCore
 import com.freesmoothvideo.app.gl.GpuTimer
@@ -121,7 +122,7 @@ class ProbeRunner(
         try {
             egl = EglCore()
             gl = AndroidGles()
-            timer = GpuTimer("GL_EXT_disjoint_timer_query" in gl.extensions)
+            timer = GpuTimer(gl)
             vsync = VsyncSource(display)
             work()
         } finally {
@@ -274,7 +275,7 @@ class ProbeRunner(
             var picture = -1L
             var samplePicture = 0L
             var skipped = 0
-            feedback.poll { _, _ -> } // forget pictures from before this run
+            feedback.poll { _, _, _ -> } // forget pictures from before this run
             val start = SystemClock.elapsedRealtimeNanos()
             onSample(0)
             while (true) {
@@ -305,7 +306,7 @@ class ProbeRunner(
                     }
                     pairCost += ms
                 }
-                feedback.poll { _, time ->
+                feedback.poll { _, time, _ ->
                     // A dropped picture has no time. It counts through the longer gap it leaves.
                     if (time != null) {
                         known++

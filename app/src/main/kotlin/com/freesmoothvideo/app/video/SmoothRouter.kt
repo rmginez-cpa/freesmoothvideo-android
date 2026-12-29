@@ -28,6 +28,8 @@ class SmoothRouter(context: Context) {
         val active: Boolean = false,
         /** Frames per second counted from the video itself, once known. */
         val measuredRate: Float? = null,
+        /** Whether pictures are being computed between those of the video. */
+        val smoothing: Boolean = false,
     )
 
     private val current = MutableStateFlow(State())
@@ -52,6 +54,7 @@ class SmoothRouter(context: Context) {
     }
 
     internal fun active(active: Boolean) = current.update { State(active) }
+    internal fun smoothing(smoothing: Boolean) = current.update { it.copy(smoothing = smoothing) }
     internal fun measured(rate: Float?) = current.update { it.copy(measuredRate = rate) }
 
     private fun facts(format: Format) = VideoFacts(

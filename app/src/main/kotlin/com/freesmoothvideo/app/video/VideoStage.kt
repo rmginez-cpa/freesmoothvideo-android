@@ -9,13 +9,17 @@ import android.view.Display
 import android.view.Surface
 import com.freesmoothvideo.app.gl.AndroidGles
 import com.freesmoothvideo.app.gl.EglCore
+import com.freesmoothvideo.app.gl.GpuTimer
 import com.freesmoothvideo.app.gl.PresentFeedback
 import com.freesmoothvideo.app.gl.VsyncSource
 import com.freesmoothvideo.core.FrameLedger
 import com.freesmoothvideo.core.Pacer
+import com.freesmoothvideo.core.Routing
 import com.freesmoothvideo.core.SteadyClock
 import com.freesmoothvideo.core.TimingLog
 import com.freesmoothvideo.engine.GlesException
+import com.freesmoothvideo.engine.MotionPipeline
+import com.freesmoothvideo.engine.Tier
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -30,7 +34,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Owns the video's GL thread: copies every decoded picture and draws the one that is due on each
- * screen refresh.
+ * screen refresh, or computes one between two of them.
  *
  * Its methods can be called from the player's thread. Only [start], [closeWindow] and [release]
  * wait for the GL thread, and never for long.
@@ -48,6 +52,19 @@ internal class VideoStage(
 ) {
     private val nudged = AtomicBoolean()
     private val firstDrawn = AtomicBoolean()
+
+    /** Whether to compute pictures between those of the video, if that brings anything. */
+    @Volatile var wanted = true
+
+    /** Pictures per second in the video at normal speed, or null while that is not known. */
+    @Volatile var frameRate: Double? = null
+
+    /** Whether pictures are being computed. Stays as it was while playback is paused. */
+    @Volatile var smoothing = false
+        private set
+
+    /** For tests: whether the window has a picture of the video and not a computed one. */
+    internal val showsRealPicture get() = lastDrawn.let { it != null && it.to == null }
 
     /** When the picture last changed. */
     @Volatile var lastPickNs = 0L
@@ -74,9 +91,11 @@ internal class VideoStage(
     private var output: Surface? = null
     private var failed = false
     private var announceFirst = false
-    private var lastDrawn: FrameLedger.Frame? = null
+    private lateinit var timer: GpuTimer
+    @Volatile private var lastDrawn: Shot? = null
     private var lastSent: TimingLog.Sent? = null
     private var lastTickNs = 0L
+    private var lastTimedNs = 0L
     private var windowsLost = 0
 
     /** Prepares the GPU and returns the surface the decoder draws into. */
@@ -90,12 +109,15 @@ internal class VideoStage(
                 scope = CoroutineScope(SupervisorJob() + handler.asCoroutineDispatcher().immediate)
                 egl = EglCore()
                 gl = AndroidGles()
-                ring = FrameRing(gl)
+                timer = GpuTimer(gl)
+                ring = FrameRing(gl, Tier.BALANCED, timer)
                 texture = SurfaceTexture(ring.decoderTexture)
                 texture.setOnFrameAvailableListener({ guard { pictureArrived() } }, handler)
                 input = Surface(texture)
                 scope.launch { drawOnEveryRefresh() }
                 output?.let { open(it) }
+                // While the decoder starts, so that the first picture need not wait for all of it.
+                if (wanted) handler.post { guard { ring.warmUp() } }
                 input
             }
         } catch (e: Exception) {
@@ -123,7 +145,10 @@ internal class VideoStage(
                 output = null
                 if (failed) return@ask
                 closeWindow()
-                if (freeMemory) ring.free()
+                if (freeMemory) {
+                    ring.free()
+                    lastDrawn = null
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "The window did not close cleanly", e)
@@ -144,7 +169,7 @@ internal class VideoStage(
     }
 
     fun redraw() {
-        handler?.post { guard { ledger.current?.let { draw(it, System.nanoTime()) } } }
+        handler?.post { guard { drawAgain() } }
     }
 
     /** True once after the first picture of a video, a seek or a new window has been drawn. */
@@ -168,6 +193,16 @@ internal class VideoStage(
     /** For tests: takes the GL context and the window away, or fails while both are still there. */
     internal fun breakForTest(loseContext: Boolean) {
         handler?.post { if (loseContext) egl?.release() else guard { throw GlesException("Broken for a test") } }
+    }
+
+    /** For tests: shows a computed picture at [t] between the one on screen and the next. Pause first. */
+    internal fun mixForTest(t: Float) {
+        handler?.post {
+            guard {
+                val (from, to) = ledger.choice()
+                draw(Shot(from, to, t), System.nanoTime())
+            }
+        }
     }
 
     private fun <T> ask(handler: Handler, timeoutMs: Long = TIMEOUT_MS, task: () -> T): T {
@@ -213,26 +248,74 @@ internal class VideoStage(
     private fun pictureArrived() {
         texture.updateTexImage()
         val frame = ledger.arrived(texture.timestamp) ?: return
-        ring.store(frame.slot, frame.size, texture)
+        // Timers cost something themselves, so they only look at the work for one frame now and then.
+        val now = System.nanoTime()
+        timer.enabled = now - lastTimedNs > TIMED_EVERY_NS
+        if (timer.enabled) lastTimedNs = now
+        ring.store(frame.slot, frame.size, texture, prepare = smoothing)
+        gl.flush()
         gl.checkErrors("copying a picture")
+        log.frame(timed = timer.enabled && timer.supported)
         ledger.stored(frame)
         if (!clock.started) showDue(System.nanoTime())
     }
 
     private fun onRefresh(targetNs: Long) {
+        val smooth = wanted && ledger.current?.size.let { it == null || MotionPipeline.fits(it.width, it.height) } &&
+            Routing.smooths(frameRate, clock.speed, minOf(TARGET_RATE, 1e9 / pacer.refreshPeriodNs))
+        smoothing = smooth
+        pacer.targetRate = if (smooth) TARGET_RATE else 0.0
         val waiting = !ledger.hasShown
         if (waiting) showDue(targetNs)
         // Also called without pictures, because it measures the screen.
         val picture = pacer.refresh(targetNs, if (waiting) emptyList() else ledger.choice())
         log.refresh(pacer.refreshPeriodNs, pacer.missed, picture, lastTickNs)
         feedback?.poll(log::shown)
-        if (picture == null || !ledger.show(picture.real, picture.from)) return
+        val spoiled = timer.disjoint()
+        timer.poll { stage, ms -> if (!spoiled) log.gpu(stage.name, ms) }
+        if (picture == null) return
+        if (!smooth) {
+            if (!ledger.show(picture.real, picture.from)) return
+            lastPickNs = lastTickNs
+            return draw(Shot(picture.real), targetNs)
+        }
+        ledger.show(picture.from)
+        // A seek may have come in between.
+        if (ledger.current !== picture.from) return
+        val to = picture.to?.takeIf { picture.t > 0 && ring.canMix(picture.from.slot, it.slot) }
+        val shot = Shot(picture.from, to, if (to == null) 0f else picture.t)
+        if (shot.isSameAs(lastDrawn)) return
         lastPickNs = lastTickNs
-        draw(picture.real, targetNs)
+        draw(shot, targetNs)
+        prepareNext(shot.timeUs + pacer.stepUs)
+    }
+
+    /** Finds the motion for the next picture already now, so that no refresh has to do all the work. */
+    private fun prepareNext(timeUs: Double) {
+        val frames = ledger.choice()
+        val at = frames.indexOfLast { it.timeUs <= timeUs + 1 }
+        val from = frames.getOrNull(at) ?: return
+        val to = frames.getOrNull(at + 1) ?: return
+        // A real picture comes next. There is time for this after that one.
+        if (timeUs - from.timeUs < 1e-4 * (to.timeUs - from.timeUs)) return
+        if (ring.canMix(from.slot, to.slot)) {
+            ring.analyse(from.slot, to.slot)
+            gl.flush()
+        }
+    }
+
+    /**
+     * A paused picture is always a real one. It is the next one, because even a small step back
+     * would be seen.
+     */
+    private fun settle(atNs: Long) {
+        val last = lastDrawn ?: return
+        if (last.to != null && ledger.current === last.from && ledger.show(last.to)) draw(Shot(last.to), atNs)
     }
 
     /** Without pacing: the first picture after a seek, while paused, and while there are no refreshes. */
     private fun showDue(atNs: Long) {
+        if (!clock.started) settle(atNs)
         val firstOne = !ledger.hasShown
         val frame = ledger.pick(clock.mediaUsAt(atNs), clock.started)
         // The pacer must go on from here. If nothing changed, it goes on from where it was.
@@ -240,16 +323,24 @@ internal class VideoStage(
         if (frame == null) return
         lastPickNs = System.nanoTime()
         if (firstOne) announceFirst = true
-        draw(frame, atNs)
+        draw(Shot(frame), atNs)
     }
 
-    private fun draw(frame: FrameLedger.Frame, atNs: Long) {
+    /** After the window has changed. */
+    private fun drawAgain() {
+        val current = ledger.current ?: return
+        val last = lastDrawn?.takeIf { it.from === current && (it.to == null || it.to in ledger.choice()) }
+        draw(last ?: Shot(current), System.nanoTime())
+    }
+
+    private fun draw(shot: Shot, atNs: Long) {
         val egl = egl ?: return
         if (!egl.hasWindow) return
         val (width, height) = egl.windowSize()
-        ring.draw(frame.slot, width, height)
+        if (shot.to == null) ring.draw(shot.from.slot, width, height) else ring.drawMixed(shot.from.slot, shot.to.slot, shot.t, width, height)
         // Drawing the same picture again, for a window of another size, is not a new one.
-        val sent = lastSent?.takeIf { frame === lastDrawn } ?: log.sent(frame, atNs)
+        val again = shot.isSameAs(lastDrawn)
+        val sent = lastSent?.takeIf { again } ?: log.sent(shot.timeUs, atNs, smoothing, computed = shot.to != null)
         lastSent = sent
         feedback?.beforeSwap(sent)
         // A little early, so that rounding cannot push it to the next refresh.
@@ -262,8 +353,8 @@ internal class VideoStage(
             return
         }
         windowsLost = 0
-        if (frame !== lastDrawn) drawn++
-        lastDrawn = frame
+        if (!again) drawn++
+        lastDrawn = shot
         // After a seek the old picture may be drawn again before the new one is there.
         if (announceFirst && ledger.hasShown) {
             announceFirst = false
@@ -289,7 +380,7 @@ internal class VideoStage(
             }
             announceFirst = true
         }
-        ledger.current?.let { draw(it, System.nanoTime()) }
+        drawAgain()
         wake.trySend(Unit)
     }
 
@@ -302,7 +393,16 @@ internal class VideoStage(
         handler?.postDelayed({ guard { if (output === surface && egl?.hasWindow == false) open(surface, attempt) } }, 100)
     }
 
+    /** What is drawn: a real picture, or one computed [t] of the way to the next. */
+    private class Shot(val from: FrameLedger.Frame, val to: FrameLedger.Frame? = null, val t: Float = 0f) {
+        val timeUs get() = from.timeUs + if (to == null) 0.0 else t * (to.timeUs - from.timeUs)
+        fun isSameAs(other: Shot?) = other != null && from === other.from && to === other.to && t == other.t
+    }
+
     private companion object {
+        /** Pictures per second when smoothing. */
+        const val TARGET_RATE = 60.0
+
         const val TAG = "FreeSmoothVideo"
         const val TIMEOUT_MS = 3000L
         const val CLOSE_TIMEOUT_MS = 1500L
@@ -310,6 +410,7 @@ internal class VideoStage(
 
         /** Always less than a refresh, even if the screen is faster than our drawing. */
         const val MAX_EARLY_NS = 4e6
+        const val TIMED_EVERY_NS = 1_000_000_000L
         const val REFRESHES_STOPPED_NS = 250_000_000L
     }
 }

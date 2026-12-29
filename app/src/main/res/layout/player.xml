@@ -48,6 +48,15 @@
         </LinearLayout>
 
         <Button
+            android:id="@+id/smoothing"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textAllCaps="false"
+            android:textColor="@android:color/white"
+            android:visibility="gone" />
+
+        <Button
             android:id="@+id/timing"
             style="?android:attr/borderlessButtonStyle"
             android:layout_width="wrap_content"

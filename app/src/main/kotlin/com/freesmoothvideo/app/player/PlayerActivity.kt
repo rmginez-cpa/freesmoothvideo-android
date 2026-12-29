@@ -15,6 +15,7 @@ import android.view.View
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.annotation.OptIn
+import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -41,6 +42,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.freesmoothvideo.app.BuildConfig
+import com.freesmoothvideo.app.PhoneHealth
 import com.freesmoothvideo.app.R
 import com.freesmoothvideo.app.describePhone
 import com.freesmoothvideo.app.fillDarkScreen
@@ -54,6 +56,7 @@ import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -69,7 +72,10 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         private set
     private lateinit var header: View
     private lateinit var status: TextView
-    private var statusUpdates: Job? = null
+    private lateinit var switch: TextView
+    private var updates: Job? = null
+    private val settings by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    private var heatAtStart = "unknown"
 
     // What survives a trip to another app
     private var positionMs = C.TIME_UNSET
@@ -84,6 +90,12 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         playerView = findViewById(R.id.player)
         header = findViewById(R.id.header)
         status = findViewById(R.id.status)
+        switch = findViewById(R.id.smoothing)
+        switch.setOnClickListener {
+            settings.edit { putBoolean(SMOOTHING, !smoothing) }
+            renderers.sink?.smoothing = smoothing
+            showStatus()
+        }
         savedInstanceState?.let {
             positionMs = it.getLong(POSITION, C.TIME_UNSET)
             playWhenReady = false
@@ -118,6 +130,9 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         outState.putLong(POSITION, player?.currentPosition ?: positionMs)
     }
 
+    /** What the user chose. It holds for every video. */
+    private val smoothing get() = settings.getBoolean(SMOOTHING, true)
+
     private fun open(video: Uri) {
         router = SmoothRouter(this)
         renderers = SmoothRenderersFactory(applicationContext, router)
@@ -136,6 +151,7 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
             .setSeekForwardIncrementMs(10_000)
             .build()
         this.player = player
+        renderers.sink!!.smoothing = smoothing
         tracks?.let { player.trackSelectionParameters = it }
         player.addListener(this)
         playerView.player = player
@@ -145,7 +161,8 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         player.setMediaSource(source, positionMs)
         player.playWhenReady = playWhenReady
         player.prepare()
-        statusUpdates = lifecycleScope.launch {
+        updates = lifecycleScope.launch {
+            launch { noteHeat(player) }
             router.state.collect {
                 showStatus()
                 fitSurface()
@@ -153,9 +170,22 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         }
     }
 
+    /** For the timing report: once at the start, then after every minute of playback. */
+    private suspend fun noteHeat(player: Player) {
+        val health = PhoneHealth(applicationContext)
+        suspend fun heat() = withContext(Dispatchers.Default) { health.heat() }
+        heatAtStart = heat()
+        while (true) {
+            repeat(60) {
+                do delay(1000) while (!player.isPlaying)
+            }
+            renderers.sink?.log?.minute(heat())
+        }
+    }
+
     private fun close() {
         val player = player ?: return
-        statusUpdates?.cancel()
+        updates?.cancel()
         positionMs = player.currentPosition
         // Coming back shows the same picture, but does not start making noise by itself.
         playWhenReady = false
@@ -177,6 +207,8 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
     }
 
     override fun onTracksChanged(tracks: Tracks) = showStatus()
+
+    override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) = showStatus()
 
     override fun onVideoSizeChanged(videoSize: VideoSize) = fitSurface()
 
@@ -216,6 +248,7 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
             *describePhone().toTypedArray(),
             "Video ${format.width}x${format.height}, $rate, speed ${player.playbackParameters.speed}",
             "Sound ${player.audioFormat?.run { "$sampleMimeType $sampleRate Hz" } ?: "none"}",
+            "Smoothing ${if (smoothing) "on" else "off"}, heat at the start: $heatAtStart",
             sink.ledger.run { "Pictures: $shown shown, $dropped left out, $lost lost" },
             *sink.log.lines().toTypedArray(),
         ).joinToString("\n")
@@ -226,6 +259,8 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
 
     private fun showStatus() {
         findViewById<View>(R.id.timing).isVisible = router.state.value.active
+        switch.isVisible = router.state.value.active
+        switch.setText(if (smoothing) R.string.player_switch_on else R.string.player_switch_off)
         val tracks = player?.currentTracks ?: return
         val format = videoFormat(tracks)
         status.text = when {
@@ -239,7 +274,13 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         val rate = router.state.value.measuredRate ?: format.frameRate.takeIf { it > 0 }
         val reason = router.check(format) ?: NotSmoothed.ALREADY_SMOOTH.takeIf { rate != null && rate > Routing.MAX_FRAME_RATE }
         return when (reason) {
-            null -> if (rate == null) getString(R.string.player_smooth) else getString(R.string.player_smooth_rate, RATE.format(rate))
+            null -> when {
+                rate == null -> getString(R.string.player_smooth)
+                !smoothing -> getString(R.string.player_smoothing_off, RATE.format(rate))
+                !Routing.smooths(rate.toDouble(), player?.playbackParameters?.speed?.toDouble() ?: 1.0, 60.0) -> getString(R.string.player_fast_enough)
+                router.state.value.smoothing -> getString(R.string.player_smoothed, RATE.format(rate))
+                else -> getString(R.string.player_smooth_rate, RATE.format(rate))
+            }
             NotSmoothed.ALREADY_SMOOTH -> getString(R.string.player_already_smooth)
             NotSmoothed.HDR -> getString(R.string.player_hdr)
             NotSmoothed.TEN_BIT -> getString(R.string.player_ten_bit)
@@ -297,6 +338,7 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         internal var decoders = MediaCodecSelector.DEFAULT
 
         private const val POSITION = "position"
+        private const val SMOOTHING = "smoothing"
         private val RATE = NumberFormat.getInstance().apply { maximumFractionDigits = 0 }
 
         fun intent(context: Context, video: Uri): Intent = Intent(context, PlayerActivity::class.java)

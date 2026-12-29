@@ -1,4 +1,4 @@
-package com.freesmoothvideo.app.probe
+package com.freesmoothvideo.app
 
 import android.content.Context
 import android.content.Intent
@@ -6,12 +6,16 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import java.util.Locale
 
 /** Heat and battery readings. The calls can be slow, so keep them off the GL thread. */
 class PhoneHealth(private val context: Context) {
     class Reading(val thermalStatus: Int, val thermalHeadroom: Float, val batteryCelsius: Float)
 
     private val power = context.getSystemService(PowerManager::class.java)
+
+    /** The same in words, for a report. */
+    fun heat() = read().run { "battery %.1f C, heat level %d, %.2f of the limit".format(Locale.US, batteryCelsius, thermalStatus, thermalHeadroom) }
 
     fun read() = Reading(
         power.currentThermalStatus,
