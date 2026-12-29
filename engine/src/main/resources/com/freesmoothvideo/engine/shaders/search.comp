@@ -5,92 +5,114 @@
 // A at -v/2 with B at +v/2. The vector is therefore A-to-B motion in pixels of this level,
 // and one field can serve every in-between phase.
 //
-// STEP (injected) is the spacing of the samples in the 16x16 window: 2 gives 64, 4 gives 16.
+// STEP (injected) is the spacing of the samples in a 16x16 window: 2 gives 64, 4 gives 16.
 precision highp float;
 precision highp image2D;
 layout(local_size_x = 4, local_size_y = 4) in;
 layout(binding = 0) uniform highp sampler2D lumaA;
 layout(binding = 1) uniform highp sampler2D lumaB;
 layout(binding = 2) uniform highp sampler2D parentField;
+layout(binding = 3) uniform highp sampler2D rawParentField; // before the median
 layout(rgba16f, binding = 0) writeonly uniform highp image2D field;
 
-uniform int coarsest;   // 1 on the first level, which has no parent
-uniform int refineSteps;
+uniform int coarsest; // 1 on the first level, which has no parent
+uniform int finest;   // 1 on the last level
 
 const int BLOCK = 8;
-const int RANGE = 6;            // coarsest level: +-12 texels in steps of 2
-const float SMOOTHNESS = 0.002; // cost per texel of difference from the parent vector
+const int SAMPLES = 16 / STEP;   // per row of the window
+const int RANGE = 7;             // coarsest level: 0, 1, 2, 4, 6, 8, 10 and 12 texels each way
+const float ZERO_PULL = 0.075;   // coarsest level: share of the unmoved mismatch that each texel must save
+const float ZERO_PULL_CAP = 6.0;
+const float LENGTH_COST = 0.0005; // coarsest level: keeps flat areas still
+const float SMOOTHNESS = 0.0025; // finer levels: cost per texel of difference from the parent vector
 const float SMOOTHNESS_CAP = 4.0;
+const float LONE_COST = 0.04;    // a vector the median removed must match this much better
 
 vec2 texel;
+ivec2 origin;
+vec2 best = vec2(0.0);
+float bestCost = 1e9;
 
-float mismatch(ivec2 origin, vec2 v) {
+// Mean brightness difference in the window around the block.
+float mismatch(vec2 v) {
+    // A full window on the coarsest level would hold mostly background.
+    float window = coarsest == 1 ? 12.0 : 16.0;
+    float spacing = window / float(SAMPLES);
+    vec2 first = vec2(origin) + 0.5 * (float(BLOCK) - window + spacing - 1.0);
     float sum = 0.0;
-    vec2 halfV = v * 0.5;
-    for (int y = -BLOCK / 2; y < BLOCK + BLOCK / 2; y += STEP) {
-        for (int x = -BLOCK / 2; x < BLOCK + BLOCK / 2; x += STEP) {
-            vec2 p = vec2(origin + ivec2(x, y) + STEP / 2 - 1) + 0.5;
-            sum += abs(textureLod(lumaA, (p - halfV) * texel, 0.0).r
-                     - textureLod(lumaB, (p + halfV) * texel, 0.0).r);
+    for (int y = 0; y < SAMPLES; y++) {
+        for (int x = 0; x < SAMPLES; x++) {
+            vec2 p = first + vec2(x, y) * spacing;
+            // The middle counts three times as much as the rim, so the background does not outvote
+            // a small object. The finest level counts evenly, because its error also finds cuts.
+            bool middle = min(x, y) >= SAMPLES / 4 && max(x, y) < SAMPLES - SAMPLES / 4;
+            float weight = finest == 1 ? 1.0 : middle ? 2.0 : 2.0 / 3.0;
+            sum += weight * abs(textureLod(lumaA, (p - v * 0.5) * texel, 0.0).r
+                              - textureLod(lumaB, (p + v * 0.5) * texel, 0.0).r);
         }
     }
-    return sum * float(STEP * STEP) / float(4 * BLOCK * BLOCK);
+    return sum / float(SAMPLES * SAMPLES);
+}
+
+void consider(vec2 v, float cost) {
+    if (cost < bestCost) { bestCost = cost; best = v; }
+}
+
+// Long vectors often match by chance, or skip a small object so that it vanishes. They must
+// therefore beat "no motion" clearly. The pull grows with the contrast, so dark pans still work.
+void searchAll() {
+    float unmoved = mismatch(vec2(0.0));
+    for (int y = -RANGE; y <= RANGE; y++) {
+        for (int x = -RANGE; x <= RANGE; x++) {
+            ivec2 i = ivec2(x, y);
+            vec2 v = vec2(sign(i) * max(min(abs(i), 1), 2 * abs(i) - 2));
+            consider(v, mismatch(v) + ZERO_PULL * unmoved * min(length(v), ZERO_PULL_CAP) + LENGTH_COST * length(v));
+        }
+    }
+    for (float stride = 1.0; stride >= 0.5; stride *= 0.5) {
+        vec2 center = best;
+        for (int k = 0; k < 9; k++) {
+            if (k == 4) continue;
+            vec2 v = center + stride * vec2(k % 3 - 1, k / 3 - 1);
+            consider(v, mismatch(v) + ZERO_PULL * unmoved * min(length(v), ZERO_PULL_CAP) + LENGTH_COST * length(v));
+        }
+    }
+}
+
+void searchNearParents(ivec2 cell) {
+    ivec2 last = textureSize(parentField, 0) - 1;
+    ivec2 parent = cell / 2;
+    vec2 predicted = texelFetch(parentField, min(parent, last), 0).xy * 2.0;
+    for (int k = 0; k < 9; k++) {
+        ivec2 near = clamp(parent + ivec2(k % 3, k / 3) - 1, ivec2(0), last);
+        vec2 v = texelFetch(parentField, near, 0).xy * 2.0;
+        consider(v, mismatch(v) + SMOOTHNESS * min(distance(v, predicted), SMOOTHNESS_CAP));
+    }
+    // The median erases objects of one or two blocks. Their vectors get a second chance here.
+    ivec2 side = (cell % 2) * 2 - 1;
+    for (int k = 0; k < 4; k++) {
+        ivec2 near = clamp(parent + side * ivec2(k % 2, k / 2), ivec2(0), last);
+        vec2 v = texelFetch(rawParentField, near, 0).xy * 2.0;
+        consider(v, mismatch(v) + SMOOTHNESS * min(distance(v, predicted), SMOOTHNESS_CAP) + LONE_COST);
+    }
+    consider(vec2(0.0), mismatch(vec2(0.0)) + SMOOTHNESS * min(length(predicted), SMOOTHNESS_CAP));
+
+    float stride = 1.0;
+    for (int i = 0; i < 2 + finest; i++) {
+        vec2 center = best;
+        for (int k = 0; k < 4; k++) {
+            vec2 v = center + stride * vec2(k == 0 ? -1 : k == 1 ? 1 : 0, k == 2 ? -1 : k == 3 ? 1 : 0);
+            consider(v, mismatch(v) + SMOOTHNESS * min(distance(v, predicted), SMOOTHNESS_CAP));
+        }
+        stride *= 0.5;
+    }
 }
 
 void main() {
     ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 grid = imageSize(field);
-    if (any(greaterThanEqual(cell, grid))) return;
+    if (any(greaterThanEqual(cell, imageSize(field)))) return;
     texel = 1.0 / vec2(textureSize(lumaA, 0));
-    ivec2 origin = cell * BLOCK;
-    vec2 best = vec2(0.0);
-    float bestCost = 1e9;
-
-    if (coarsest == 1) {
-        for (int y = -RANGE; y <= RANGE; y++) {
-            for (int x = -RANGE; x <= RANGE; x++) {
-                vec2 v = vec2(x, y) * 2.0;
-                float c = mismatch(origin, v) + SMOOTHNESS * 0.25 * length(v);
-                if (c < bestCost) { bestCost = c; best = v; }
-            }
-        }
-        float stride = 1.0;
-        for (int i = 0; i < 2; i++) {
-            vec2 center = best;
-            for (int y = -1; y <= 1; y++) {
-                for (int x = -1; x <= 1; x++) {
-                    if (x == 0 && y == 0) continue;
-                    vec2 v = center + vec2(x, y) * stride;
-                    float c = mismatch(origin, v) + SMOOTHNESS * 0.25 * length(v);
-                    if (c < bestCost) { bestCost = c; best = v; }
-                }
-            }
-            stride *= 0.5;
-        }
-    } else {
-        ivec2 last = textureSize(parentField, 0) - 1;
-        ivec2 parent = cell / 2;
-        vec2 predicted = texelFetch(parentField, min(parent, last), 0).xy * 2.0;
-        for (int y = -1; y <= 1; y++) {
-            for (int x = -1; x <= 1; x++) {
-                vec2 v = texelFetch(parentField, clamp(parent + ivec2(x, y), ivec2(0), last), 0).xy * 2.0;
-                float c = mismatch(origin, v) + SMOOTHNESS * min(length(v - predicted), SMOOTHNESS_CAP);
-                if (c < bestCost) { bestCost = c; best = v; }
-            }
-        }
-        float still = mismatch(origin, vec2(0.0)) + SMOOTHNESS * min(length(predicted), SMOOTHNESS_CAP);
-        if (still < bestCost) { bestCost = still; best = vec2(0.0); }
-
-        float stride = 1.0;
-        for (int i = 0; i < refineSteps; i++) {
-            vec2 center = best;
-            for (int k = 0; k < 4; k++) {
-                vec2 v = center + stride * vec2(k == 0 ? -1 : k == 1 ? 1 : 0, k == 2 ? -1 : k == 3 ? 1 : 0);
-                float c = mismatch(origin, v) + SMOOTHNESS * min(length(v - predicted), SMOOTHNESS_CAP);
-                if (c < bestCost) { bestCost = c; best = v; }
-            }
-            stride *= 0.5;
-        }
-    }
+    origin = cell * BLOCK;
+    if (coarsest == 1) searchAll(); else searchNearParents(cell);
     imageStore(field, cell, vec4(best, bestCost, 1.0));
 }

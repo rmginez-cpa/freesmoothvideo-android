@@ -75,6 +75,8 @@ class MotionPipeline(
         }
     }
 
+    // Small videos can afford one level finer: 960x540 then costs about as much as 1080p.
+    private val finest = if (width * height <= 960 * 540) tier.finestLevel - 1 else tier.finestLevel
     private val levels: Int
     private val levelWidth: IntArray
     private val levelHeight: IntArray
@@ -89,7 +91,7 @@ class MotionPipeline(
         require(shared == null || shared.tier == tier)
         // Small videos get fewer levels, so the coarsest one still holds a few blocks.
         var count = 5
-        while (count > tier.finestLevel + 2 && (minOf(width, height) shr (count - 1)) < 32) count--
+        while (count > finest + 2 && (minOf(width, height) shr (count - 1)) < 32) count--
         levels = count
         levelWidth = IntArray(levels)
         levelHeight = IntArray(levels)
@@ -129,15 +131,16 @@ class MotionPipeline(
     fun analyse(a: Frame, b: Frame) = timed(Stage.SEARCH) {
         // The GPU may still be drawing a picture with the results of the pair before.
         gl.beforeOverwriting()
-        for (level in levels - 1 downTo tier.finestLevel) {
+        for (level in levels - 1 downTo finest) {
             shaders.search.use()
             gl.bindTexture(0, a.luma[level])
             gl.bindTexture(1, b.luma[level])
-            // The shader ignores the parent on the coarsest level, but the unit must hold
+            // The shader ignores the parent on the coarsest level, but the units must hold
             // something that is not being written.
             gl.bindTexture(2, if (level == levels - 1) verdict else fields[level + 1])
+            gl.bindTexture(3, if (level == levels - 1) verdict else rawFields[level + 1])
             shaders.search.set("coarsest", if (level == levels - 1) 1 else 0)
-            shaders.search.set("refineSteps", if (level == tier.finestLevel) 3 else 2)
+            shaders.search.set("finest", if (level == finest) 1 else 0)
             val groupsX = groups(gridWidth(level), 4)
             val groupsY = groups(gridHeight(level), 4)
             gl.compute(rawFields[level], TextureFormat.RGBA16F, groupsX, groupsY)
@@ -147,7 +150,7 @@ class MotionPipeline(
         }
         shaders.verdict.use()
         val small = minOf(3, levels - 1)
-        gl.bindTexture(0, fields[tier.finestLevel])
+        gl.bindTexture(0, fields[finest])
         gl.bindTexture(1, a.luma[small])
         gl.bindTexture(2, b.luma[small])
         gl.compute(verdict, TextureFormat.RGBA16F, 1, 1)
@@ -161,27 +164,27 @@ class MotionPipeline(
         shaders.warp.use()
         gl.bindTexture(0, a.texture)
         gl.bindTexture(1, b.texture)
-        gl.bindTexture(2, fields[tier.finestLevel])
+        gl.bindTexture(2, fields[finest])
         gl.bindTexture(3, verdict)
         shaders.warp.set("t", t)
         shaders.warp.set("origin", output.x.toFloat(), output.y.toFloat())
         shaders.warp.set("scale", width.toFloat() / output.width, height.toFloat() / output.height)
         shaders.warp.set("flip", if (output.flip) 1 else 0)
-        shaders.warp.set("fieldScale", (1 shl tier.finestLevel).toFloat())
+        shaders.warp.set("fieldScale", (1 shl finest).toFloat())
         gl.draw(output.framebuffer, output.x, output.y, output.visibleWidth, output.height)
     }
 
     /** Motion vectors of the last pair in full-resolution pixels, as x, y, error, unused. For tests. */
     fun readField(): Field {
-        val w = gridWidth(tier.finestLevel)
-        val h = gridHeight(tier.finestLevel)
-        val values = readTexture(fields[tier.finestLevel], w, h)
-        val scale = (1 shl tier.finestLevel).toFloat()
+        val w = gridWidth(finest)
+        val h = gridHeight(finest)
+        val values = readTexture(fields[finest], w, h)
+        val scale = (1 shl finest).toFloat()
         for (i in values.indices step 4) {
             values[i] *= scale
             values[i + 1] *= scale
         }
-        return Field(w, h, BLOCK * (1 shl tier.finestLevel), values)
+        return Field(w, h, BLOCK * (1 shl finest), values)
     }
 
     /** Scene-cut decision for the last pair. For tests. */

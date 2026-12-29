@@ -87,11 +87,12 @@ Subtitles and controls: separate views above the video, never warped
 **Per source pair**
 1. Copy the frame to RGBA8. Make R8 luma and a 5-level pyramid (1/1 to 1/16) with fragment passes. R8 is not a legal compute-image format in core GLES 3.1.
 2. `search.comp`:
-   - Block 8, window 16.
-   - Coarsest level: ±12 texels in steps of 2 (±192 px at 1080p), then refine by 1 and 1/2.
-   - Finer levels: 9 parent-neighbour vectors plus zero, then a diamond at 1 and 1/2, plus 1/4 at the finest level.
-   - Smoothness 0.002 on 0-1 luma, capped at 4 texels.
-3. 3x3 vector median at every level.
+   - Block 8, window 16 (12 on the coarsest level). The middle counts three times as much as the rim, except on the finest level.
+   - Coarsest level: 0, 1, 2, 4 ... 12 texels each way (±192 px at 1080p), then refine by 1 and 1/2. A vector must beat "no motion" by 7.5% per texel.
+   - Finer levels: 9 parent-neighbour vectors plus zero, and the 4 nearest from before the median at an extra cost. Then a diamond at 1 and 1/2, plus 1/4 at the finest level.
+   - Smoothness 0.0025 on 0-1 luma, capped at 4 texels.
+   - Videos up to 960x540 pixels are searched one level finer.
+3. 3x3 vector median at every level. The centre counts twice.
 4. Verdict (normal / cut) in a tiny texture the warp reads directly.
 
 **Per output frame**
@@ -106,16 +107,16 @@ Subtitles and controls: separate views above the video, never warped
 | Tier | crowd | old_town | riverbed | tractor | Search reads per pair |
 |---|---|---|---|---|---|
 | Plain blend [earlier] | 19.32 | 26.65 | 20.64 | 22.98 | - |
-| **Quality**: half-res, 64 samples, overlapped warp | 23.22 | 36.31 | 20.99 | 28.95 | ~33M |
-| **Balanced** (default): half-res, 16 samples, simple warp | 22.92 | 36.27 | 20.67 | 28.68 | ~8M |
-| **Light**: quarter-res, 16 samples, simple warp | 22.46 | 35.83 | 20.62 | 28.27 | ~2.5M |
+| **Quality**: half-res, 64 samples, overlapped warp | 23.35 | 36.31 | 21.28 | 29.13 | ~39M |
+| **Balanced** (default): half-res, 16 samples, simple warp | 23.05 | 36.29 | 21.05 | 29.11 | ~10M |
+| **Light**: quarter-res, 16 samples, simple warp | 22.55 | 35.78 | 21.06 | 28.77 | ~3M |
 
 - Turbulent water gains nothing over blending. Do not promise it.
-- Balanced lost about 5 dB on a synthetic moving-object clip [earlier], so Quality still matters on strong phones.
+- These are the numbers since M4 (section 12). The first search was up to 0.4 dB lower and lost small moving objects.
 
 **Fallback ladders.** Totals are approximate reads per 33 ms, and each step down costs less.
-- Target 60: Quality (~65M) → **Balanced (~21M, start here)** → Light (~16M) → real frames only (~5M)
-- Match screen: 120 Balanced (~34M) → 90 Balanced (~27M) → 60 Balanced → 60 Light → real frames only
+- Target 60: Quality (~71M) → **Balanced (~23M, start here)** → Light (~17M) → real frames only (~5M)
+- Match screen: 120 Balanced (~36M) → 90 Balanced (~29M) → 60 Balanced → 60 Light → real frames only
 
 **Governor [guess]**
 - *Down:* more than 2% late frames in 2 s, GPU time above 80% of budget, or moderate heat. Severe heat goes straight to real frames.
@@ -294,5 +295,8 @@ The emulator dropped 80-90% of frames, so it can never judge smoothness.
 - The switch for smoothing sits in the player instead of a settings screen. Off still uses our own path, with real frames only.
 - GPU timers run for one frame per second, and never on Mali GPUs, where older drivers can crash. Every phone that supports present times also tells when the GPU had finished a picture; the report shows how much time that left. The governor should build on this.
 - An analysis can overwrite the motion field that an earlier draw still reads, so it starts with a barrier.
-- Scene cuts were checked on public test clips with 71 cuts marked by eye. A missed cut shows a torn mix of both scenes. With the new limits, and without counting black areas, 97 % of 1500 random shot pairs at 640x360 are caught (60 % before) and 99 % with wide-screen bars (5 % before). The price is a few moments without smoothing: 3 of 1957 frame pairs in a film, more in fireworks and strobe light. Very dark scenes still lose a third of their cuts.
+- Scene cuts were checked on public test clips with 71 cuts marked by eye. A missed cut shows a torn mix of both scenes. With the new limits, and without counting black areas, 98 % of 500 random shot pairs at 640x360 are caught (60 % before) and 99 % with wide-screen bars (5 % before). The price is a few moments without smoothing: 3 of 1957 frame pairs in a film, more in fireworks and strobe light. Very dark scenes still lose a third of their cuts.
+- The first search did not see a small object that moves in front of a still background: on the coarsest level the background outvoted it, and the median erased the rest. The picture was then only a blend. Three repairs were compared on moving boxes, real pictures, pans, credits, fences, noise and cuts. With the chosen one, an object of 120 px at 1080p gains 6 to 9 dB, and no real 1080p clip lost more than 0.05 dB.
+  - Price: the search reads about 20 % more at 1080p, and about 4.5 times as much for small videos, which is then like 1080p.
+  - Still weak: fences and other repeating patterns that move, text that scrolls over a still picture, small objects with a repeating texture, and very fast pans in dark scenes (worse than before, but still 8 dB better than blending).
 - To look at on the phone: whether it looks smoother, halos around moving things, flicker, pictures per refresh, spare GPU time, and heat after 20 minutes. The timing report has a line for every minute.

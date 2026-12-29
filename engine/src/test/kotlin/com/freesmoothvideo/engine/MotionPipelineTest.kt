@@ -3,6 +3,7 @@ package com.freesmoothvideo.engine
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.util.Random
 import kotlin.math.abs
 import kotlin.math.log10
 import org.junit.AfterClass
@@ -99,6 +100,89 @@ class MotionPipelineTest {
     }
 
     @Test
+    fun `a small object moves instead of fading`() {
+        val random = Random(5).let { r -> DoubleArray(256 * 256) { r.nextDouble() * 100 - 50 } }
+        val w = 1920
+        val h = 1080
+        val size = 120
+        val move = 24
+        val left = w / 3
+        val top = (h - size) / 2
+        // Smooth random texture. A regular one would match in more than one place.
+        fun texture(x: Int, y: Int): Double {
+            val u = x * 128.0 / w
+            val v = y * 128.0 / w
+            val row = v.toInt() * 256 + u.toInt()
+            val above = random[row] * (1 - u % 1) + random[row + 1] * (u % 1)
+            val below = random[row + 256] * (1 - u % 1) + random[row + 257] * (u % 1)
+            return above * (1 - v % 1) + below * (v % 1)
+        }
+        fun picture(shift: Int) = ByteBuffer.allocateDirect(w * h * 4).also { bytes ->
+            for (y in 0 until h) for (x in 0 until w) {
+                val inside = x - left - shift in 0 until size && y - top in 0 until size
+                val value = (if (inside) 175 + texture(x - left - shift, y) else 95 + texture(x, y + 100)).toInt().toByte()
+                bytes.put(value).put(value).put(value).put(-1)
+            }
+            bytes.flip()
+        }
+        val before = picture(0)
+        val truth = picture(move / 2)
+        val after = picture(move)
+        // Scores only the area around the object.
+        fun psnr(guess: (Int) -> Int): Double {
+            var sum = 0.0
+            var count = 0
+            for (y in top - move until top + size + move) for (x in left - move until left + size + 2 * move) {
+                val i = (y * w + x) * 4
+                val d = (truth[i].toInt() and 255) - guess(i)
+                sum += d * d
+                count++
+            }
+            return 10 * log10(255.0 * 255.0 * count / sum)
+        }
+        scene(w, h) { pipeline, _, a, b, out ->
+            gl.uploadRgba8(a.texture, w, h, before)
+            gl.uploadRgba8(b.texture, w, h, after)
+            pipeline.prepare(a)
+            pipeline.prepare(b)
+            pipeline.analyse(a, b)
+            pipeline.draw(a, b, 0.5f, out)
+            val drawn = pixels(out.framebuffer, w, h)
+            val score = psnr { drawn[it].toInt() and 255 }
+            val blend = psnr { ((before[it].toInt() and 255) + (after[it].toInt() and 255)) / 2 }
+            println("small object: %.2f dB, blend %.2f".format(score, blend))
+            assertTrue("$score dB, blending gives $blend dB", score > blend + 4)
+        }
+    }
+
+    /** Only the outline of a flat box can tell where it goes. The player's test on a phone uses the same picture. */
+    @Test
+    fun `a flat box is where it belongs at any time`() {
+        for (tier in Tier.entries) scene(640, 360, tier) { pipeline, _, a, b, out ->
+            for ((frame, left) in listOf(a to 300, b to 306)) {
+                val picture = ByteBuffer.allocateDirect(640 * 360 * 4)
+                for (y in 0 until 360) for (x in 0 until 640) {
+                    val value = (if (x in left until left + 40 && y in 160 until 200) 250 else 126).toByte()
+                    picture.put(value).put(value).put(value).put(-1)
+                }
+                picture.flip()
+                gl.uploadRgba8(frame.texture, 640, 360, picture)
+                pipeline.prepare(frame)
+            }
+            pipeline.analyse(a, b)
+            for (t in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
+                pipeline.draw(a, b, t, out)
+                val drawn = pixels(out.framebuffer, 640, 360)
+                fun grey(x: Int) = drawn.get((180 * 640 + x) * 4).toInt() and 255
+                // Where the brightness passes the middle, between two pixels
+                val x = (280 until 330).first { grey(it) > 188 }
+                val edge = x - 1 + (188f - grey(x - 1)) / (grey(x) - grey(x - 1)) + 0.5f
+                assertEquals("$tier at $t", 300 + 6 * t, edge, 1f)
+            }
+        }
+    }
+
+    @Test
     fun `odd and portrait sizes work`() {
         for ((w, h) in listOf(1080 to 1920, 853 to 479, 640 to 360, 176 to 144, 64 to 64)) {
             for (tier in Tier.entries) scene(w, h, tier) { pipeline, pattern, a, b, out ->
@@ -156,10 +240,10 @@ class MotionPipelineTest {
         assumeTrue("No clips given", dir != null)
         // Reference scores from the plan, section 5: Quality, Balanced, Light.
         val planned = mapOf(
-            "crowd_run" to doubleArrayOf(23.22, 22.92, 22.46),
-            "old_town_cross" to doubleArrayOf(36.31, 36.27, 35.83),
-            "riverbed" to doubleArrayOf(20.99, 20.67, 20.62),
-            "tractor" to doubleArrayOf(28.95, 28.68, 28.27),
+            "crowd_run" to doubleArrayOf(23.35, 23.05, 22.55),
+            "old_town_cross" to doubleArrayOf(36.31, 36.29, 35.78),
+            "riverbed" to doubleArrayOf(21.28, 21.05, 21.06),
+            "tractor" to doubleArrayOf(29.13, 29.11, 28.77),
         )
         val problems = ArrayList<String>()
         for (tier in Tier.entries) scene(1920, 1080, tier) { pipeline, _, a, b, out ->
