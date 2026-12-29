@@ -14,6 +14,8 @@ class RoutingTest {
         assertNull(Routing.check(phoneVideo.copy(width = 1920, height = 1088)))
         assertNull(Routing.check(phoneVideo.copy(frameRate = 29.97f)))
         assertNull(Routing.check(phoneVideo.copy(frameRate = 48.035f)))
+        // The rate in a file is not always exact.
+        assertNull(Routing.check(phoneVideo.copy(frameRate = 48.9f)))
         assertNull(Routing.check(VideoFacts(null, null, null, hdr = false, bitDepth = null, codecs = null, protected = false)))
     }
 
@@ -23,6 +25,7 @@ class RoutingTest {
         assertEquals(NotSmoothed.TOO_LARGE, Routing.check(phoneVideo.copy(width = 2160, height = 3840)))
         assertEquals(NotSmoothed.ALREADY_SMOOTH, Routing.check(phoneVideo.copy(frameRate = 59.94f)))
         assertEquals(NotSmoothed.ALREADY_SMOOTH, Routing.check(phoneVideo.copy(frameRate = 50f)))
+        assertEquals(NotSmoothed.ALREADY_SMOOTH, Routing.check(phoneVideo.copy(frameRate = 49.5f)))
         assertEquals(NotSmoothed.HDR, Routing.check(phoneVideo.copy(hdr = true, bitDepth = 10)))
         assertEquals(NotSmoothed.TEN_BIT, Routing.check(phoneVideo.copy(bitDepth = 10)))
         assertEquals(NotSmoothed.TEN_BIT, Routing.check(phoneVideo.copy(bitDepth = null, codecs = "hvc1.2.4.L120.B0")))

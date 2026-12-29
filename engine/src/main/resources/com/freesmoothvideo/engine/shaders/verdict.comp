@@ -2,6 +2,8 @@
 // Decides whether A and B belong to the same shot. Runs as one workgroup.
 // A cut needs both signs: most blocks match badly, and the brightness histograms of the
 // 3x3 screen regions differ. Fast water has only the first, a flash mostly the second.
+// Real cuts can have as few as a quarter of the blocks bad, because flat areas match anything.
+// What is black in both pictures, such as the bars of a film, says nothing and does not count.
 precision highp float;
 precision highp int;
 precision highp image2D;
@@ -15,40 +17,55 @@ const int WORKERS = 128;
 const int BINS = 32;
 const int CELLS = 9 * BINS;
 const float BAD_ERROR = 12.0 / 255.0;
-const float CUT_BAD_SHARE = 0.75;
-const float CUT_HISTOGRAM = 0.18;
+const float BLACK = 16.5 / 255.0;
+const float CUT_BAD_SHARE = 0.30;
+const float CUT_HISTOGRAM = 0.30;
 
 shared int histogram[CELLS]; // A counts minus B counts
 shared int bad;
+shared int litBlocks;
+shared int litPixels;
 shared int difference;
 
 void main() {
     int id = int(gl_LocalInvocationIndex);
     for (int i = id; i < CELLS; i += WORKERS) histogram[i] = 0;
-    if (id == 0) { bad = 0; difference = 0; }
+    if (id == 0) { bad = 0; litBlocks = 0; litPixels = 0; difference = 0; }
     memoryBarrierShared();
     barrier();
 
     ivec2 grid = textureSize(field, 0);
     int blocks = grid.x * grid.y;
     int myBad = 0;
+    int myLit = 0;
     for (int i = id; i < blocks; i += WORKERS) {
-        if (texelFetch(field, ivec2(i % grid.x, i / grid.x), 0).z > BAD_ERROR) myBad++;
+        ivec2 c = ivec2(i % grid.x, i / grid.x);
+        vec2 uv = (vec2(c) + 0.5) / vec2(grid);
+        if (max(textureLod(smallA, uv, 0.0).r, textureLod(smallB, uv, 0.0).r) <= BLACK) continue;
+        myLit++;
+        if (texelFetch(field, c, 0).z > BAD_ERROR) myBad++;
     }
     atomicAdd(bad, myBad);
+    atomicAdd(litBlocks, myLit);
 
     ivec2 size = textureSize(smallA, 0);
     int pixels = size.x * size.y;
+    int myPixels = 0;
     for (int i = id; i < pixels; i += WORKERS) {
         ivec2 p = ivec2(i % size.x, i / size.x);
         int region = (p.y * 3 / size.y) * 3 + p.x * 3 / size.x;
-        int a = int(texelFetch(smallA, p, 0).r * 255.0 + 0.5) / 8;
-        int b = int(texelFetch(smallB, p, 0).r * 255.0 + 0.5) / 8;
+        float la = texelFetch(smallA, p, 0).r;
+        float lb = texelFetch(smallB, p, 0).r;
+        if (max(la, lb) <= BLACK) continue;
+        myPixels++;
+        int a = int(la * 255.0 + 0.5) / 8;
+        int b = int(lb * 255.0 + 0.5) / 8;
         if (a != b) {
             atomicAdd(histogram[region * BINS + a], 1);
             atomicAdd(histogram[region * BINS + b], -1);
         }
     }
+    atomicAdd(litPixels, myPixels);
     memoryBarrierShared();
     barrier();
 
@@ -59,8 +76,9 @@ void main() {
     barrier();
 
     if (id == 0) {
-        float badShare = float(bad) / float(blocks);
-        float change = float(difference) * 0.5 / float(pixels);
+        // A nearly black picture must not depend on a few pixels.
+        float badShare = float(bad) / float(max(litBlocks, blocks / 10));
+        float change = float(difference) * 0.5 / float(max(litPixels, pixels / 10));
         bool cut = badShare > CUT_BAD_SHARE && change > CUT_HISTOGRAM;
         imageStore(verdict, ivec2(0), vec4(cut ? 1.0 : 0.0, badShare, change, 1.0));
     }

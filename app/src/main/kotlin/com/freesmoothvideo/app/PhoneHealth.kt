@@ -15,7 +15,10 @@ class PhoneHealth(private val context: Context) {
     private val power = context.getSystemService(PowerManager::class.java)
 
     /** The same in words, for a report. */
-    fun heat() = read().run { "battery %.1f C, heat level %d, %.2f of the limit".format(Locale.US, batteryCelsius, thermalStatus, thermalHeadroom) }
+    fun heat() = read().run {
+        "battery %.1f C, heat level %d".format(Locale.US, batteryCelsius, thermalStatus) +
+            if (thermalHeadroom.isNaN()) "" else ", %.2f of the limit".format(Locale.US, thermalHeadroom)
+    }
 
     fun read() = Reading(
         power.currentThermalStatus,

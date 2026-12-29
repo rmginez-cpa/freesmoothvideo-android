@@ -87,8 +87,14 @@ class PlayerTest {
         waitFor("smoothing") { router.state.value.smoothing && computed() >= 5 }
         waitFor("the status") { status() == getString(R.string.player_smoothed, "30") }
         // Wherever a pause falls, it leaves a real picture and not a computed one.
-        on { player().pause() }
-        waitFor("the frame after") { renderers.sink!!.stage.showsRealPicture }
+        on { player().repeatMode = Player.REPEAT_MODE_ONE }
+        repeat(8) {
+            on { player().pause() }
+            Thread.sleep(500)
+            assertTrue("pause $it", on { renderers.sink!!.stage.showsRealPicture })
+            val before = on { player().play(); computed() }
+            waitFor("computed pictures") { computed() >= before + 3 }
+        }
 
         pauseAt(1500)
         waitFor("the next picture") { renderers.sink!!.ledger.choice().size > 1 }

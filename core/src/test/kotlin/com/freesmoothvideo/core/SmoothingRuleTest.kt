@@ -70,20 +70,53 @@ class SmoothingRuleTest {
     }
 
     @Test
+    fun `one bad measurement at the start costs less than a second`() {
+        assertFalse(play(30.0, 10, output = 15.0))
+        assertTrue(play(30.0, 900))
+    }
+
+    @Test
+    fun `once on, it stays on with a little less room`() {
+        // 1.18 new pictures for each frame
+        assertFalse(play(30.0, 5000, output = 35.4))
+        assertTrue(play(30.0, 1000))
+        assertTrue(play(30.0, 5000, output = 35.4))
+        assertFalse(play(30.0, 5000, output = 34.0))
+    }
+
+    @Test
+    fun `waits longer each time, but never more than 5 minutes, and a new speed starts afresh`() {
+        val waits = (1..8).map {
+            while (rule.on || ms == 0L) play(30.0, 10, output = if (ms == 0L) 60.0 else 30.0)
+            val from = ms
+            while (!rule.on) play(30.0, 10)
+            (ms - from) / 1000
+        }
+        assertEquals(waits.toString(), listOf(10L, 20, 40, 80, 160, 300, 300, 300), waits)
+        play(30.0, 10, speed = 1.5)
+        play(30.0, 2100, output = 30.0, speed = 1.5)
+        assertTrue(play(30.0, 10_200, speed = 1.5))
+    }
+
+    @Test
     fun `an uneven video near the limit does not make it come and go`() {
         for ((rate, speed) in listOf(48.0 to 1.0, 24.0 to 2.0, 30.0 to 1.5)) {
             val random = Random(1)
             val rule = SmoothingRule()
             val meter = FrameRateMeter()
             var changes = 0
+            var on = 0
             var us = 0.0
-            for (n in 0 until (rate * 120).toInt()) {
+            val frames = (rate * 120).toInt()
+            for (n in 0 until frames) {
                 us += 1e6 / rate * (1 + 0.1 * random.nextGaussian().coerceIn(-3.0, 3.0))
                 meter.add(us.toLong())
                 val before = rule.on
                 rule.update(true, meter.rate?.toDouble(), speed, 60.0, (us * 1000 / speed).toLong())
                 if (rule.on != before) changes++
+                if (rule.on) on++
             }
+            assertTrue("on for $on of $frames frames at $rate, speed $speed", on > frames * 0.7)
             assertTrue("$changes changes at $rate, speed $speed", changes <= 3)
         }
     }

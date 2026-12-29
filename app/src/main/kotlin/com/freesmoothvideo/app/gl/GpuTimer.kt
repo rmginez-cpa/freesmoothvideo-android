@@ -14,7 +14,9 @@ class GpuTimer(gl: AndroidGles) : StageListener {
     /** Set to false to leave out work that should not be measured. */
     var enabled = true
 
-    private class Query(val id: Int, val stage: Stage)
+    private class Query(val id: Int, val stage: Stage) {
+        var spoiled = false
+    }
 
     private val free = ArrayDeque<Int>()
     private val waiting = ArrayDeque<Query>()
@@ -38,7 +40,7 @@ class GpuTimer(gl: AndroidGles) : StageListener {
         running = false
     }
 
-    /** Hands over finished measurements in order. After glFinish that is all of them. */
+    /** Hands over finished measurements in order. After glFinish that is all of them. Spoiled ones are left out. */
     fun poll(onResult: (Stage, Double) -> Unit) {
         while (waiting.isNotEmpty()) {
             val query = waiting.first()
@@ -47,15 +49,20 @@ class GpuTimer(gl: AndroidGles) : StageListener {
             glGetQueryObjectuiv(query.id, GL_QUERY_RESULT, scratch, 0)
             waiting.removeFirst()
             free.addLast(query.id)
-            onResult(query.stage, (scratch[0].toLong() and 0xffffffffL) / 1e6)
+            if (!query.spoiled) onResult(query.stage, (scratch[0].toLong() and 0xffffffffL) / 1e6)
         }
     }
 
-    /** True when something, such as a clock change, spoiled the measurements since the last call. */
+    /**
+     * True when something, such as a clock change, spoiled the measurements since the last call.
+     * [poll] leaves out those that are still waiting then, so call this first.
+     */
     fun disjoint(): Boolean {
         if (!supported) return false
         glGetIntegerv(GPU_DISJOINT, scratch, 0)
-        return scratch[0] != 0
+        if (scratch[0] == 0) return false
+        waiting.forEach { it.spoiled = true }
+        return true
     }
 
     fun release() {
@@ -66,7 +73,12 @@ class GpuTimer(gl: AndroidGles) : StageListener {
 
     private companion object {
         // Older drivers for Mali GPUs can crash when these timers are used during normal drawing.
-        fun hasCounter() = IntArray(1).also { glGetQueryiv(TIME_ELAPSED, QUERY_COUNTER_BITS, it, 0) }[0] > 0
+        fun hasCounter(): Boolean {
+            val bits = IntArray(1)
+            glGetQueryiv(TIME_ELAPSED, QUERY_COUNTER_BITS, bits, 0)
+            // A driver may refuse the question. The error must not turn up somewhere else.
+            return glGetError() == GL_NO_ERROR && bits[0] > 0
+        }
 
         const val QUERY_COUNTER_BITS = 0x8864
         const val TIME_ELAPSED = 0x88BF

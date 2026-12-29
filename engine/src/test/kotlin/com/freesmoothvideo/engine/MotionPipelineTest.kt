@@ -45,6 +45,45 @@ class MotionPipelineTest {
         assertEquals(pixels(b.framebuffer, 320, 180), pixels(out.framebuffer, 320, 180))
     }
 
+    /** Real cuts are harder to see than the plain pattern: films have black bars and dark scenes. */
+    @Test
+    fun `cuts are seen in spite of black bars and dim light`() {
+        val looks = mapOf<String, (Int, Int, Int) -> Int>(
+            "wide screen" to { _, y, value -> if (y in 45 until 315) value else 0 },
+            "wide screen, dark grey bars" to { _, y, value -> if (y in 45 until 315) value else 16 },
+            "upright" to { x, _, value -> if (x in 219 until 421) value else 0 },
+            "dim" to { _, _, value -> value / 2 },
+        )
+        for (tier in Tier.entries) for ((name, look) in looks) scene(640, 360, tier) { pipeline, pattern, a, b, out ->
+            fun show(frame: MotionPipeline.Frame, time: Float, scene: Int) {
+                pattern.draw(out.framebuffer, time, scene)
+                val picture = pixels(out.framebuffer, 640, 360)
+                for (i in 0 until picture.capacity()) if (i % 4 != 3) {
+                    picture.put(i, look(i / 4 % 640, i / 4 / 640, picture.get(i).toInt() and 255).toByte())
+                }
+                gl.uploadRgba8(frame.texture, 640, 360, picture)
+                pipeline.prepare(frame)
+            }
+            show(a, 0f, 0)
+            show(b, 1f, 0)
+            pipeline.analyse(a, b)
+            pipeline.readVerdict().let { assertFalse("$tier, $name: false cut, ${it.badShare} ${it.histogramDistance}", it.cut) }
+            show(b, 1f, 1)
+            pipeline.analyse(a, b)
+            pipeline.readVerdict().let { assertTrue("$tier, $name: missed, ${it.badShare} ${it.histogramDistance}", it.cut) }
+        }
+    }
+
+    @Test
+    fun `black pictures are not a cut`() = scene(320, 180) { pipeline, _, a, b, _ ->
+        for (frame in listOf(a, b)) {
+            gl.uploadRgba8(frame.texture, 320, 180, ByteBuffer.allocateDirect(320 * 180 * 4))
+            pipeline.prepare(frame)
+        }
+        pipeline.analyse(a, b)
+        assertFalse(pipeline.readVerdict().cut)
+    }
+
     @Test
     fun `a still picture stays still`() = scene(1280, 720) { pipeline, pattern, a, b, out ->
         pattern.draw(a.framebuffer, 3f)

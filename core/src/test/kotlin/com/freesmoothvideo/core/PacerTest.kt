@@ -123,6 +123,17 @@ class PacerTest {
     }
 
     @Test
+    fun `says how far the next picture is`() {
+        for (hz in listOf(60.0, 90.0, 120.0)) for (speed in listOf(1.0, 1.5)) {
+            val case = Case("30", hz, 60.0, speed)
+            val world = case.played(20_000.0)
+            val pairs = world.shown.from(START + 3000).zipWithNext().filter { (a, b) -> !world.missedNear(a, b) && !a.gliding && !b.gliding }
+            for ((a, b) in pairs) assertEquals("$case at ${b.atMs}", b.mediaMs - a.mediaMs, a.stepMs, 0.3)
+            assertTrue("$case: ${pairs.size}", pairs.size > 500)
+        }
+    }
+
+    @Test
     fun `locked pictures divide the way between two frames evenly`() {
         // At 30 fps every second picture is a real frame.
         for ((video, places) in listOf("30" to listOf(0f, 0.5f), "24" to listOf(0f, 0.2f, 0.4f, 0.6f, 0.8f))) {

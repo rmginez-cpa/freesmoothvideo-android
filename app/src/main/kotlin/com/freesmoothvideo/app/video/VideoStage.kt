@@ -18,6 +18,7 @@ import com.freesmoothvideo.core.SmoothingRule
 import com.freesmoothvideo.core.SteadyClock
 import com.freesmoothvideo.core.TimingLog
 import com.freesmoothvideo.engine.GlesException
+import com.freesmoothvideo.engine.Stage
 import com.freesmoothvideo.engine.Tier
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
@@ -259,8 +260,9 @@ internal class VideoStage(
     /** Gets ready for computing pictures in small steps, so that everything else can go on in between. */
     private fun warmUp() {
         // Goes on where it stopped when smoothing is switched on again.
-        warming = wanted
-        if (!wanted) return
+        val go = wanted
+        warming = go
+        if (!go) return
         guard { if (ring.compileNext()) handler?.post { warmUp() } else compiled = true }
         rehearse()
     }
@@ -278,6 +280,8 @@ internal class VideoStage(
     }
 
     private fun pictureArrived() {
+        // Android forgets earlier errors in the next call, so look at them now.
+        gl.checkErrors("drawing")
         texture.updateTexImage()
         val frame = ledger.arrived(texture.timestamp) ?: return
         // Timers cost something themselves, so they only look at the work for one frame now and then.
@@ -287,7 +291,7 @@ internal class VideoStage(
         ring.store(frame.slot, frame.size, texture, prepare = smoothing)
         gl.flush()
         gl.checkErrors("copying a picture")
-        log.frame(timed = timer.enabled && timer.supported)
+        log.frame()
         ledger.stored(frame)
         if (!clock.started) showDue(System.nanoTime())
         rehearse()
@@ -305,8 +309,10 @@ internal class VideoStage(
         val picture = pacer.refresh(targetNs, if (waiting) emptyList() else ledger.choice())
         log.refresh(pacer.refreshPeriodNs, pacer.missed, picture, lastTickNs)
         feedback?.poll(log::shown)
-        val spoiled = timer.disjoint()
-        timer.poll { stage, ms -> if (!spoiled) log.gpu(stage.name, ms) }
+        timer.disjoint()
+        timer.poll { stage, ms -> log.gpu(stage.name, ms, newFrame = stage == Stage.IMPORT) }
+        // The sound is stuck, although nobody pressed pause.
+        if (picture == null && !clock.moving && lastTickNs - lastPickNs > STUCK_NS) settle(targetNs)
         // A seek may have come in between.
         if (picture == null || picture.from !in ledger.choice()) return
         if (!smooth) {
@@ -338,7 +344,7 @@ internal class VideoStage(
     }
 
     /**
-     * A paused picture is always a real one. It is the next one, because even a small step back
+     * A picture that stands still is always a real one. It is the next one, because even a small step back
      * would be seen.
      */
     private fun settle(atNs: Long) {
@@ -443,6 +449,7 @@ internal class VideoStage(
 
         /** Always less than a refresh, even if the screen is faster than our drawing. */
         const val MAX_EARLY_NS = 4e6
+        const val STUCK_NS = 100_000_000L
         const val TIMED_EVERY_NS = 1_000_000_000L
         const val REFRESHES_STOPPED_NS = 250_000_000L
     }

@@ -123,8 +123,8 @@ Subtitles and controls: separate views above the video, never warped
 - Battery saver caps output at 60.
 - GPU timing uses `EXT_disjoint_timer_query` through the Java GLES30 calls, with a fence-based estimate where it is missing.
 
-**Scene cut:** more than 75% of blocks badly matched (error above 12/255) AND regional histogram distance above 0.18.
-- Earlier runs: at most 62% and 0.070 inside clips; at least 83% and 0.30 across cuts.
+**Scene cut:** more than 30% of blocks badly matched (error above 12/255) AND regional histogram distance above 0.30. What is black in both pictures does not count.
+- The first limits (75% and 0.18) came from too few clips. They caught only 17 of 71 cuts in real footage, and 0 of 31 in a clip with black bars (section 12, M4).
 - On a cut, hold the nearest real frame.
 
 **Special cases**
@@ -253,7 +253,7 @@ The emulator dropped 80-90% of frames, so it can never judge smoothness.
 
 **M1**
 - The fade to a plain blend starts at block error 24 and ends at 48 grey levels, not 16 and 32. The planned values cost 0.5 dB on the crowd clip. With the new ones every clip is within 0.1 dB of section 5.
-- The scene-cut histogram is taken from the 1/8 size brightness image instead of every fourth pixel. In the real clips it stays at or below 0.074; the limit is 0.18.
+- The scene-cut histogram is taken from the 1/8 size brightness image instead of every fourth pixel. In the real clips it stays at or below 0.074.
 - The speed test draws its own moving test picture, so no third-party footage ships with the app. The real clips are only used in an optional test (`tools/make-clips.sh`).
 - The repository is public, so no signing key is stored in it.
 - The long run covers Balanced only. Quality and Light are measured cold.
@@ -286,12 +286,13 @@ The emulator dropped 80-90% of frames, so it can never judge smoothness.
 
 **M4**
 - The ring's slots are frames of the interpolation pipeline. The motion for the next picture is found right after a picture has been sent, so one refresh rarely has to do both. A simulation of the player showed that this covers 99 % of the frame pairs at normal speed.
-- A pause settles on the next real frame. The one before it would be a visible step back.
-- `SmoothingRule` decides when to compute pictures: frame rate up to 49 (many 48 fps files state a little more), at most 49 frame pairs per second, and at least 1.22 pictures per frame. It stops after 2 s without room for them and then waits 10 s, 20 s and so on before trying again, so a phone that is too slow does not switch back and forth.
+- A pause settles on the next real frame. The one before it would be a visible step back. The same happens when the sound gets stuck without a pause.
+- `SmoothingRule` decides when to compute pictures: frame rate up to 49 (many 48 fps files state a little more), at most 49 frame pairs per second, and at least 1.22 pictures per frame. It stops after 2 s without room for them and then waits 10 s, 20 s and so on before trying again, so a phone that is too slow does not switch back and forth. Only right after a start it tries again after half a second, because the screen's rate may have been measured badly while shaders were compiling.
 - On a 90 Hz screen the output is 90 pictures per second, because 60 does not divide it.
 - The shaders are compiled one by one while the decoder starts, followed by one picture nobody sees. Smoothing begins after that.
 - The tier is fixed to Balanced. Choosing it by speed and heat is M5's governor.
 - The switch for smoothing sits in the player instead of a settings screen. Off still uses our own path, with real frames only.
 - GPU timers run for one frame per second, and never on Mali GPUs, where older drivers can crash. Every phone that supports present times also tells when the GPU had finished a picture; the report shows how much time that left. The governor should build on this.
 - An analysis can overwrite the motion field that an earlier draw still reads, so it starts with a barrier.
+- Scene cuts were checked on public test clips with 71 cuts marked by eye. A missed cut shows a torn mix of both scenes. With the new limits, and without counting black areas, 97 % of 1500 random shot pairs at 640x360 are caught (60 % before) and 99 % with wide-screen bars (5 % before). The price is a few moments without smoothing: 3 of 1957 frame pairs in a film, more in fireworks and strobe light. Very dark scenes still lose a third of their cuts.
 - To look at on the phone: whether it looks smoother, halos around moving things, flicker, pictures per refresh, spare GPU time, and heat after 20 minutes. The timing report has a line for every minute.

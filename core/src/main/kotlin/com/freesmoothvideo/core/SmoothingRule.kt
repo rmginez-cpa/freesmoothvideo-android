@@ -10,7 +10,7 @@ class SmoothingRule {
         private set
     private var speed = Double.NaN
     private var agreedNs = 0L
-    private var backAfterNs = FIRST_BACK_NS
+    private var backAfterNs = START_NS
 
     /**
      * Call on every refresh.
@@ -29,13 +29,14 @@ class SmoothingRule {
             // A start, or somebody chose something. That has to show at once.
             this.speed = speed
             on = helps
-            backAfterNs = FIRST_BACK_NS
+            // The screen's rate may have been measured badly while the player was starting.
+            backAfterNs = if (on) FIRST_BACK_NS else START_NS
         }
         if (helps == on) {
             agreedNs = nowNs
         } else if (nowNs - agreedNs >= if (on) OFF_NS else backAfterNs) {
             // Each time it did not last, wait longer before trying again.
-            if (!on) backAfterNs = minOf(2 * backAfterNs, LAST_BACK_NS)
+            if (!on) backAfterNs = (2 * backAfterNs).coerceIn(FIRST_BACK_NS, LAST_BACK_NS)
             on = helps
             agreedNs = nowNs
         }
@@ -46,6 +47,7 @@ class SmoothingRule {
         /** With fewer new pictures than this for each frame, computing them brings nothing. */
         private const val LEAST_GAIN = 1.22
         private const val KEEP_GAIN = 1.15
+        private const val START_NS = 500_000_000L
         private const val OFF_NS = 2_000_000_000L
         private const val FIRST_BACK_NS = 10_000_000_000L
         private const val LAST_BACK_NS = 300_000_000_000L

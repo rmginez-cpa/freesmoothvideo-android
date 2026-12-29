@@ -34,8 +34,8 @@ internal class PlaybackWorld(
     private val noise: Noise = Noise(),
     seed: Long = 1,
 ) {
-    /** A picture that reaches the screen at the refresh number [refresh], at [atMs]. */
-    inner class Shown(val refresh: Int, val atMs: Double, private val picture: Picture<FrameLedger.Frame>) {
+    /** A picture that reaches the screen at the refresh number [refresh], at [atMs]. The pacer expects the next one [stepMs] later in the video. */
+    inner class Shown(val refresh: Int, val atMs: Double, private val picture: Picture<FrameLedger.Frame>, val stepMs: Double) {
         val realMs = ms(picture.real.ptsUs)
         val fromMs = ms(picture.from.ptsUs)
         val toMs = picture.to?.let { ms(it.ptsUs) }
@@ -223,7 +223,7 @@ internal class PlaybackWorld(
         ledger.show(picture.real, picture.from)
         // The picture is handed over for 4 ms before its refresh.
         val at = (number..number + 4).first { refreshes[it] > lastTarget - 4 }
-        shown += Shown(at, refreshes[at], picture)
+        shown += Shown(at, refreshes[at], picture, pacer.stepUs / 1000)
     }
 
     private fun part(ms: Double) = parts[parts.binarySearch { if (it.fromMs <= ms) -1 else 1 }.inv() - 1]

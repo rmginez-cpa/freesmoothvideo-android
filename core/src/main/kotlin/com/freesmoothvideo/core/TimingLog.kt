@@ -130,21 +130,21 @@ class TimingLog(private val clock: SteadyClock) {
         return Sent(run, hz, clock.speed, smoothed, mediaUs, targetNs)
     }
 
-    /** The GPU needed this long for one [step], in one of the frames that are timed. */
+    /**
+     * The GPU needed this long for one [step]. Only some frames are timed.
+     * @param newFrame whether this is the first step of a frame
+     */
     @Synchronized
-    fun gpu(step: String, ms: Double) {
+    fun gpu(step: String, ms: Double, newFrame: Boolean) {
+        if (newFrame) minuteTimed++
         gpuMs.getOrPut(step) { Spread(0.05) }.add(ms)
         minuteGpuMs += ms
     }
 
-    /**
-     * A frame of the video has come from the decoder.
-     * @param timed whether [gpu] will tell what the work until the next frame costs
-     */
+    /** A frame of the video has come from the decoder. */
     @Synchronized
-    fun frame(timed: Boolean = false) {
+    fun frame() {
         minuteFrames++
-        if (timed) minuteTimed++
     }
 
     /** Call after every minute of playback. [heat] is how the phone feels. */

@@ -165,20 +165,24 @@ class TimingLogTest {
     fun `tells what smoothing did and what it cost`() {
         clock.start()
         log.start("start", 1.0, 0)
+        log.smoothing(true, 0)
         for (n in 0L until 240) {
             val at = n * 16_666_667
             if (n == 120L) log.minute("32.0 C")
             log.refresh(1e9 / 60, if (n < 200) 1 else 4, null, at)
             // Only the first frame of each ten is timed.
-            if (n % 2 == 0L) log.frame(timed = n % 20 == 0L)
-            if (n % 20 == 0L) log.gpu("SEARCH", 2.0)
-            if (n % 20 == 1L) log.gpu("WARP", 1.25)
-            log.shown(log.sent(at / 1000.0, at, smoothed = true, computed = n % 2 == 1L), at, readyNs = at - 9_000_000)
+            if (n % 2 == 0L) log.frame()
+            if (n % 20 == 0L) log.gpu("SEARCH", 2.0, newFrame = true)
+            if (n % 20 == 1L) log.gpu("WARP", 1.25, newFrame = false)
+            log.shown(log.sent(at / 1000.0, at, smoothed = true, computed = n % 2 == 1L), at + 1_000_000, readyNs = at - 9_000_000)
         }
         log.minute("33.5 C")
+        log.smoothing(false, 5_000_000_000)
+        assertTrue(line("Screen"), ", 0.0 smoothing" in line("Screen").replace(": ", ", ") && line("Screen").endsWith(" not smoothing"))
         assertEquals("Refreshes each picture stayed at 60 Hz, speed 1.0, smoothed: 1: 239 times", line("Refreshes each"))
         assertEquals("Pictures drawn: 120 from the video, 120 computed", line("Pictures drawn"))
         assertTrue(line("The same while"), "smoothing: 9.0 ms (" in line("The same while"))
+        // Against the planned time, although it was shown a little later.
         assertTrue(line("GPU finished").endsWith("unknown"))
         assertTrue(line("GPU time for warp"), "warp: 1.3 ms (" in line("GPU time for warp"))
         assertEquals("Minute 1: 60 frames, 60 computed, 1 refreshes missed, GPU 3.3 ms per frame, 32.0 C", line("Minute 1"))

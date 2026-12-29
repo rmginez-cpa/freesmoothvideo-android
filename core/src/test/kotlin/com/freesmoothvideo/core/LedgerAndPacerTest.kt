@@ -39,6 +39,7 @@ class LedgerAndPacerTest {
         var seen = 0.0
         var after: FrameLedger.Frame? = null
         var settled = 0
+        var changedNs = 0L
 
         fun start() {
             clock.start()
@@ -47,6 +48,10 @@ class LedgerAndPacerTest {
         /** A computed picture gives way to the frame after it. */
         fun pause() {
             clock.stop(nowNs)
+            settle()
+        }
+
+        private fun settle() {
             after?.let {
                 if (ledger.show(it)) {
                     settled++
@@ -96,7 +101,14 @@ class LedgerAndPacerTest {
             val waiting = !ledger.hasShown
             if (waiting) showDue(targetNs)
             pacer.targetRate = if (smooth) 60.0 else 0.0
-            val picture = pacer.refresh(targetNs, if (waiting) emptyList() else ledger.choice()) ?: return
+            val picture = pacer.refresh(targetNs, if (waiting) emptyList() else ledger.choice())
+            if (picture == null) {
+                if (!clock.moving && nowNs - changedNs > 100 * MS) settle()
+                // The frame after it can be missing when the decoder was emptied.
+                val stuck = after != null && after in ledger.choice() && nowNs - changedNs > 250 * MS
+                assertFalse("$name: a computed picture stands still", stuck)
+                return
+            }
             meanwhile()
             if (picture.from !in ledger.choice()) return
             val frame = if (smooth) picture.from else picture.real
@@ -123,6 +135,7 @@ class LedgerAndPacerTest {
 
         private fun see(us: Double) {
             assertTrue("$name: at ${nowNs / MS} ms the screen went from $seen back to $us", us > seen - 1)
+            if (us != seen) changedNs = nowNs
             seen = us
         }
 
@@ -168,6 +181,8 @@ class LedgerAndPacerTest {
                         start()
                         silent = random.nextInt(20)
                     }
+                    // The sound can get stuck without a pause.
+                    if (oneOf(900)) silent = random.nextInt(200)
                     if (oneOf(300)) stalled = random.nextInt(60)
                     if (oneOf(500)) dark = random.nextInt(200)
                     report()

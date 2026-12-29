@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">FreeSmoothVideo</string>
-    <string name="home_intro">Pick a video to play. Videos with 24 to 48 frames per second are smoothed to 60 while they play.</string>
+    <string name="home_intro">Pick a video to play. Videos with up to 48 frames per second are smoothed while they play.</string>
     <string name="home_gallery">Choose from gallery</string>
     <string name="home_files">Browse files</string>
     <string name="home_speed_test">Phone speed test</string>
     <string name="home_no_app">No app on this phone can pick files</string>
     <string name="player_smooth">Can be smoothed</string>
     <string name="player_smooth_rate">Can be smoothed, %1$s fps</string>
-    <string name="player_smoothed">Smoothed from %1$s to 60 fps</string>
+    <string name="player_smoothed">Smoothed, %1$s fps video</string>
     <string name="player_smoothing_off">Smoothing is off, %1$s fps</string>
     <string name="player_fast_enough">Nothing to smooth at this speed</string>
     <string name="player_switch_on">Smoothing: on</string>
