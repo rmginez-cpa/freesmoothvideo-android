@@ -249,11 +249,11 @@ class PlayerTest {
         repeat(5) {
             on { player().pause() }
             Thread.sleep(400)
-            var last = on { renderers.sink!!.ledger.current!!.ptsUs }
+            var last = on { renderers.sink!!.stage.shownUs }
             on { player().play() }
             repeat(15) {
                 Thread.sleep(20)
-                val now = on { renderers.sink!!.ledger.current!!.ptsUs }
+                val now = on { renderers.sink!!.stage.shownUs }
                 assertTrue("From $last back to $now", now >= last)
                 last = now
             }
@@ -566,8 +566,9 @@ class PlayerTest {
     }
 
     private fun waitForPictures(count: Int) {
-        val before = on { shown() }
-        waitFor("$count pictures") { shown() >= before + count }
+        // Computed pictures alone do not prove that the decoder works.
+        val before = on { shown() to renderers.sink!!.ledger.shown }
+        waitFor("$count pictures") { shown() >= before.first + count && renderers.sink!!.ledger.shown >= before.second + count }
     }
 
     /** Looks at the screen itself while the video plays. */

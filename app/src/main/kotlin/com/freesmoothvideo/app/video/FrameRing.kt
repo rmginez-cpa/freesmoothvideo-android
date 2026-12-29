@@ -28,7 +28,7 @@ internal class FrameRing(private val gl: AndroidGles, private val tier: Tier, pr
     private val slots = HashMap<Int, Slot>()
     private val pipelines = HashMap<Pair<Int, Int>, MotionPipeline>()
     private var analysed: Pair<Slot, Slot>? = null
-    private val shaders by lazy { MotionShaders(gl, tier) }
+    private val shaders = MotionShaders(gl, tier)
 
     private val matrix = FloatArray(16)
     private val importProgram = gl.renderProgram(VERTEX, IMPORT)
@@ -40,9 +40,21 @@ internal class FrameRing(private val gl: AndroidGles, private val tier: Tier, pr
     /** Where the decoder's current picture appears. */
     val decoderTexture = IntArray(1).also { glGenTextures(1, it, 0) }[0]
 
-    /** Compiles what computing pictures needs. Takes a while, so do it before the first one is due. */
-    fun warmUp() {
-        shaders
+    /** Compiles one of the shaders for computing pictures. Returns false when there are no more. */
+    fun compileNext() = shaders.compileNext()
+
+    /**
+     * Computes a picture that nobody sees. The first time is slow on many phones, even with
+     * compiled shaders, and must not hold up a picture that is due.
+     */
+    fun rehearse(slot: Int) {
+        val size = slots.getValue(slot).size
+        val texture = gl.texture(size.width, size.height, TextureFormat.RGBA8, linear = false)
+        val framebuffer = gl.framebuffer(texture)
+        drawMixed(slot, slot, 0.5f, size.width, size.height, framebuffer)
+        gl.deleteFramebuffer(framebuffer)
+        gl.deleteTexture(texture)
+        gl.flush()
     }
 
     /**
@@ -91,10 +103,10 @@ internal class FrameRing(private val gl: AndroidGles, private val tier: Tier, pr
     }
 
     /** Draws the picture at [t] between two slots over the whole window. */
-    fun drawMixed(a: Int, b: Int, t: Float, width: Int, height: Int) {
+    fun drawMixed(a: Int, b: Int, t: Float, width: Int, height: Int, framebuffer: Int = 0) {
         analyse(a, b)
         val from = slots.getValue(a)
-        from.pipeline!!.draw(from.frame!!, slots.getValue(b).frame!!, t, Output(0, 0, 0, width, height, flip = false))
+        from.pipeline!!.draw(from.frame!!, slots.getValue(b).frame!!, t, Output(framebuffer, 0, 0, width, height, flip = false))
     }
 
     fun free() {

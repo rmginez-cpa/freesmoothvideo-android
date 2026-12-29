@@ -3,9 +3,9 @@
 An Android video player that makes 30 fps video look smooth. It works out how things move
 between two frames and draws the missing pictures in real time, for 60, 90 or 120 fps.
 
-**Status: milestone 3 of 6.** The app plays videos through its own drawing path, still without
-smoothing them, and has a speed test that measures how well a phone can run the finished
-interpolation engine. The two come together in milestone 4. See [docs/PLAN.md](docs/PLAN.md).
+**Status: milestone 4 of 6.** The player smooths videos of up to 48 fps to 60 while they play. It
+does not adapt to slow or hot phones yet; that is milestone 5. A speed test measures how well a
+phone can run the interpolation. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Modules
 

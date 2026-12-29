@@ -92,6 +92,9 @@ class TimingLog(private val clock: SteadyClock) {
     @Synchronized
     fun asked(rate: Float, nowNs: Long) = note(if (rate == 0f) "no wish" else "asked for ${rate.roundToInt()}", nowNs)
 
+    @Synchronized
+    fun smoothing(on: Boolean, nowNs: Long) = note(if (on) "smoothing" else "not smoothing", nowNs)
+
     /** What the system says about the screen. It can call us less often than that. */
     @Synchronized
     fun mode(hz: Float, nowNs: Long) {

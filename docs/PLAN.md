@@ -283,3 +283,15 @@ The emulator dropped 80-90% of frames, so it can never judge smoothness.
 - The player has a "Timing report" button: refresh rate, missed refreshes, how long each picture stayed, picture against sound, and the clock's start. It holds nothing about the video's name or the owner.
 - To look at on the phone: whether 120 Hz is granted, how evenly present times come, and how the position moves in the first second, with the speaker and with Bluetooth. The simulations assume values for these.
 - With an error of 5 ms on every single position report the clock would be up to 4 ms off. The report shows whether phones do that.
+
+**M4**
+- The ring's slots are frames of the interpolation pipeline. The motion for the next picture is found right after a picture has been sent, so one refresh rarely has to do both. A simulation of the player showed that this covers 99 % of the frame pairs at normal speed.
+- A pause settles on the next real frame. The one before it would be a visible step back.
+- `SmoothingRule` decides when to compute pictures: frame rate up to 49 (many 48 fps files state a little more), at most 49 frame pairs per second, and at least 1.22 pictures per frame. It stops after 2 s without room for them and then waits 10 s, 20 s and so on before trying again, so a phone that is too slow does not switch back and forth.
+- On a 90 Hz screen the output is 90 pictures per second, because 60 does not divide it.
+- The shaders are compiled one by one while the decoder starts, followed by one picture nobody sees. Smoothing begins after that.
+- The tier is fixed to Balanced. Choosing it by speed and heat is M5's governor.
+- The switch for smoothing sits in the player instead of a settings screen. Off still uses our own path, with real frames only.
+- GPU timers run for one frame per second, and never on Mali GPUs, where older drivers can crash. Every phone that supports present times also tells when the GPU had finished a picture; the report shows how much time that left. The governor should build on this.
+- An analysis can overwrite the motion field that an earlier draw still reads, so it starts with a barrier.
+- To look at on the phone: whether it looks smoother, halos around moving things, flicker, pictures per refresh, spare GPU time, and heat after 20 minutes. The timing report has a line for every minute.

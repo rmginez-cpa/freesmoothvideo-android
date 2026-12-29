@@ -14,11 +14,10 @@ import com.freesmoothvideo.app.gl.PresentFeedback
 import com.freesmoothvideo.app.gl.VsyncSource
 import com.freesmoothvideo.core.FrameLedger
 import com.freesmoothvideo.core.Pacer
-import com.freesmoothvideo.core.Routing
+import com.freesmoothvideo.core.SmoothingRule
 import com.freesmoothvideo.core.SteadyClock
 import com.freesmoothvideo.core.TimingLog
 import com.freesmoothvideo.engine.GlesException
-import com.freesmoothvideo.engine.MotionPipeline
 import com.freesmoothvideo.engine.Tier
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
@@ -66,6 +65,9 @@ internal class VideoStage(
     /** For tests: whether the window has a picture of the video and not a computed one. */
     internal val showsRealPicture get() = lastDrawn.let { it != null && it.to == null }
 
+    /** For tests: the place in the video of the picture in the window. */
+    internal val shownUs get() = lastDrawn?.timeUs ?: 0.0
+
     /** When the picture last changed. */
     @Volatile var lastPickNs = 0L
         private set
@@ -97,6 +99,10 @@ internal class VideoStage(
     private var lastTickNs = 0L
     private var lastTimedNs = 0L
     private var windowsLost = 0
+    private val rule = SmoothingRule()
+    private var warming = false
+    private var compiled = false
+    private var ready = false
 
     /** Prepares the GPU and returns the surface the decoder draws into. */
     fun start(): Surface {
@@ -116,8 +122,8 @@ internal class VideoStage(
                 input = Surface(texture)
                 scope.launch { drawOnEveryRefresh() }
                 output?.let { open(it) }
-                // While the decoder starts, so that the first picture need not wait for all of it.
-                if (wanted) handler.post { guard { ring.warmUp() } }
+                // While the decoder starts.
+                handler.post { warmUp() }
                 input
             }
         } catch (e: Exception) {
@@ -245,6 +251,27 @@ internal class VideoStage(
         }
     }
 
+    /** Gets ready for computing pictures in small steps, so that everything else can go on in between. */
+    private fun warmUp() {
+        // Goes on where it stopped when smoothing is switched on again.
+        warming = wanted
+        if (!wanted) return
+        guard { if (ring.compileNext()) handler?.post { warmUp() } else compiled = true }
+        rehearse()
+    }
+
+    private fun rehearse() {
+        if (ready || !compiled) return
+        val slot = ledger.current?.slot ?: return
+        guard {
+            if (!ring.canMix(slot, slot)) return
+            timer.enabled = false
+            ring.rehearse(slot)
+            gl.checkErrors("the first computed picture")
+            ready = true
+        }
+    }
+
     private fun pictureArrived() {
         texture.updateTexImage()
         val frame = ledger.arrived(texture.timestamp) ?: return
@@ -258,11 +285,13 @@ internal class VideoStage(
         log.frame(timed = timer.enabled && timer.supported)
         ledger.stored(frame)
         if (!clock.started) showDue(System.nanoTime())
+        rehearse()
     }
 
     private fun onRefresh(targetNs: Long) {
-        val smooth = wanted && ledger.current?.size.let { it == null || MotionPipeline.fits(it.width, it.height) } &&
-            Routing.smooths(frameRate, clock.speed, minOf(TARGET_RATE, 1e9 / pacer.refreshPeriodNs))
+        if (wanted && !warming) warmUp()
+        val smooth = rule.update(wanted && ready, frameRate, clock.speed, minOf(TARGET_RATE, 1e9 / pacer.refreshPeriodNs), lastTickNs)
+        if (smooth != smoothing) log.smoothing(smooth, lastTickNs)
         smoothing = smooth
         pacer.targetRate = if (smooth) TARGET_RATE else 0.0
         val waiting = !ledger.hasShown
@@ -273,15 +302,14 @@ internal class VideoStage(
         feedback?.poll(log::shown)
         val spoiled = timer.disjoint()
         timer.poll { stage, ms -> if (!spoiled) log.gpu(stage.name, ms) }
-        if (picture == null) return
+        // A seek may have come in between.
+        if (picture == null || picture.from !in ledger.choice()) return
         if (!smooth) {
             if (!ledger.show(picture.real, picture.from)) return
             lastPickNs = lastTickNs
             return draw(Shot(picture.real), targetNs)
         }
         ledger.show(picture.from)
-        // A seek may have come in between.
-        if (ledger.current !== picture.from) return
         val to = picture.to?.takeIf { picture.t > 0 && ring.canMix(picture.from.slot, it.slot) }
         val shot = Shot(picture.from, to, if (to == null) 0f else picture.t)
         if (shot.isSameAs(lastDrawn)) return

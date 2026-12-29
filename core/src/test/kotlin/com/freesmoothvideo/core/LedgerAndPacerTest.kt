@@ -17,10 +17,10 @@ class LedgerAndPacerTest {
         val SIZE = PictureSize(64, 36)
     }
 
-    private class Player(val name: String, val fps: Double, rate: Double, target: Double, val random: Random) {
+    private class Player(val name: String, val fps: Double, rate: Double, var smooth: Boolean, val random: Random) {
         val ledger = FrameLedger(SLOTS)
         val clock = SteadyClock()
-        val pacer = Pacer<FrameLedger.Frame>(clock, 1e9 / rate, target)
+        val pacer = Pacer<FrameLedger.Frame>(clock, 1e9 / rate)
         val periodNs = (1e9 / rate).toLong()
 
         var nowNs = 0L
@@ -32,15 +32,29 @@ class LedgerAndPacerTest {
         /** The latest picture on screen since the last seek. */
         var last: FrameLedger.Frame? = null
 
-        /** The place of the latest computed picture, in us. */
+        /** The place the pacer chose last, in us. */
         var place = 0.0
+
+        /** The place of the picture on screen, and the frame after it if that picture is a computed one. */
+        var seen = 0.0
+        var after: FrameLedger.Frame? = null
+        var settled = 0
 
         fun start() {
             clock.start()
         }
 
+        /** A computed picture gives way to the frame after it. */
         fun pause() {
             clock.stop(nowNs)
+            after?.let {
+                if (ledger.show(it)) {
+                    settled++
+                    shown(it)
+                    see(it.timeUs)
+                }
+            }
+            after = null
         }
 
         fun seek(frame: Int) {
@@ -49,7 +63,9 @@ class LedgerAndPacerTest {
             next = frame
             positionUs = frame * 1e6 / fps
             last = null
+            after = null
             place = 0.0
+            seen = 0.0
         }
 
         fun changeSpeed(speed: Double) {
@@ -79,12 +95,19 @@ class LedgerAndPacerTest {
             val targetNs = nowNs + 2 * periodNs
             val waiting = !ledger.hasShown
             if (waiting) showDue(targetNs)
+            pacer.targetRate = if (smooth) 60.0 else 0.0
             val picture = pacer.refresh(targetNs, if (waiting) emptyList() else ledger.choice()) ?: return
             meanwhile()
-            if (ledger.show(picture.real, picture.from)) shown(picture.real)
-            if (!ledger.hasShown) return
+            if (picture.from !in ledger.choice()) return
+            val frame = if (smooth) picture.from else picture.real
+            val new = ledger.show(frame, picture.from)
+            if (new) shown(frame)
+            assertSame(name, frame, ledger.current)
             assertTrue("$name: the picture in between needs this one", picture.from in ledger.choice())
+            picture.to?.let { assertTrue("$name: the picture in between needs this one too", it in ledger.choice()) }
             moveTo(with(picture) { from.timeUs + if (to == null) 0.0 else t * (to.timeUs - from.timeUs) })
+            if (smooth) see(place) else if (new) see(frame.timeUs)
+            if (smooth) after = picture.to.takeIf { picture.t > 0 } else if (new) after = null
         }
 
         /** What the GL thread does when something changes while there are no refreshes. */
@@ -94,6 +117,13 @@ class LedgerAndPacerTest {
             pacer.jump()
             shown(frame)
             moveTo(frame.timeUs)
+            see(frame.timeUs)
+            after = null
+        }
+
+        private fun see(us: Double) {
+            assertTrue("$name: at ${nowNs / MS} ms the screen went from $seen back to $us", us > seen - 1)
+            seen = us
         }
 
         private fun moveTo(us: Double) {
@@ -111,11 +141,12 @@ class LedgerAndPacerTest {
     @Test
     fun `200 random runs lose no slot and never go back`() {
         var shown = 0
+        var settled = 0
         for (run in 0 until 200) {
             val random = Random(run.toLong())
             val rate = listOf(60.0, 90.0, 120.0)[run % 3]
             val fps = listOf(24.0, 25.0, 30.0, 27.0, 60.0)[run % 5]
-            val player = Player("run $run", fps, rate, if (run % 2 == 0) 0.0 else 60.0, random)
+            val player = Player("run $run", fps, rate, run % 2 == 1, random)
             var stalled = 0
             var dark = 0
             var silent = 0
@@ -128,6 +159,7 @@ class LedgerAndPacerTest {
                     if (oneOf(400)) seek(random.nextInt(5000))
                     if (oneOf(900)) changeSpeed(listOf(0.5, 1.0, 1.5, 2.0)[random.nextInt(4)])
                     if (oneOf(900)) ledger.flush(newPosition = false)
+                    if (oneOf(700)) smooth = !smooth
                     if (oneOf(300)) if (clock.started) {
                         pause()
                         // The player then says where the sound was, a little earlier.
@@ -147,10 +179,11 @@ class LedgerAndPacerTest {
                 }
             }
             shown += player.ledger.shown
+            settled += player.settled
             assertAllFree(player)
         }
         // About as many as in the simulations, so the runs were not idle.
-        assertTrue("$shown", shown > 50_000)
+        assertTrue("$shown, $settled", shown > 50_000 && settled > 200)
     }
 
     private fun assertAllFree(player: Player) = with(player.ledger) {
@@ -167,9 +200,9 @@ class LedgerAndPacerTest {
 
     @Test
     fun `goes on after a pause with the same picture or a newer one`() {
-        for (rate in listOf(60.0, 90.0, 120.0)) for (fps in listOf(24.0, 25.0, 30.0)) for (target in listOf(0.0, 60.0)) for (seed in 0L until 10) {
+        for (rate in listOf(60.0, 90.0, 120.0)) for (fps in listOf(24.0, 25.0, 30.0)) for (smooth in listOf(false, true)) for (seed in 0L until 10) {
             val random = Random(seed)
-            val player = Player("$fps fps on $rate Hz, target $target, seed $seed", fps, rate, target, random)
+            val player = Player("$fps fps on $rate Hz, smoothing $smooth, seed $seed", fps, rate, smooth, random)
             fun play(refreshes: Int, moving: Boolean = true) = repeat(refreshes) {
                 with(player) {
                     nowNs += periodNs
@@ -183,8 +216,8 @@ class LedgerAndPacerTest {
             player.start()
             play(150 + random.nextInt(20))
             repeat(5) {
-                val before = player.last!!
                 player.pause()
+                val before = player.last!!
                 player.positionUs -= random.nextInt(30_000)
                 play(random.nextInt(100), moving = false)
                 assertSame("${player.name}: a pause changes nothing", before, player.last)
@@ -199,7 +232,7 @@ class LedgerAndPacerTest {
 
     @Test
     fun `after a seek only the new place is shown`() {
-        val player = Player("seek", 30.0, 120.0, 60.0, Random(1))
+        val player = Player("seek", 30.0, 120.0, true, Random(1))
         fun play(refreshes: Int) = repeat(refreshes) {
             with(player) {
                 nowNs += periodNs

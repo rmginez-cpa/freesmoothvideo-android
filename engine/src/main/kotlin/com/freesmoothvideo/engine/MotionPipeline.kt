@@ -13,17 +13,29 @@ class Output(
     val visibleWidth: Int = width,
 )
 
-/** The compiled shaders of one [Tier]. Any number of pipelines of any size can use them. */
+/**
+ * The shaders of one [Tier]. Any number of pipelines of any size can use them. Compiling them can
+ * take a while, so [compileNext] does it in small steps.
+ */
 class MotionShaders(private val gl: Gles, val tier: Tier) {
-    internal val copy = render("copy.frag")
-    internal val luma = render("luma.frag")
-    internal val downsample = render("downsample.frag")
-    internal val search = compute("search.comp", "STEP" to tier.sampleStep)
-    internal val median = compute("median.comp")
-    internal val verdict = compute("verdict.comp")
-    internal val warp = render("warp.frag", "OVERLAPPED" to if (tier.overlapped) 1 else 0)
+    private val all = ArrayList<Lazy<Program>>()
+    internal val copy by shader { render("copy.frag") }
+    internal val luma by shader { render("luma.frag") }
+    internal val downsample by shader { render("downsample.frag") }
+    internal val search by shader { compute("search.comp", "STEP" to tier.sampleStep) }
+    internal val median by shader { compute("median.comp") }
+    internal val verdict by shader { compute("verdict.comp") }
+    internal val warp by shader { render("warp.frag", "OVERLAPPED" to if (tier.overlapped) 1 else 0) }
 
-    fun release() = listOf(copy, luma, downsample, search, median, verdict, warp).forEach { it.release() }
+    /** Compiles one shader. Returns false when there are no more. */
+    fun compileNext(): Boolean {
+        all.firstOrNull { !it.isInitialized() }?.value ?: return false
+        return true
+    }
+
+    fun release() = all.forEach { if (it.isInitialized()) it.value.release() }
+
+    private fun shader(compile: () -> Program) = lazy(LazyThreadSafetyMode.NONE, compile).also { all += it }
 
     private fun render(name: String, vararg defines: Pair<String, Int>) =
         Program(gl, gl.renderProgram(Shaders.load("fullscreen.vert"), Shaders.load(name, *defines)))
@@ -85,7 +97,7 @@ class MotionPipeline(
             levelWidth[i] = if (i == 0) width else (levelWidth[i - 1] + 1) / 2
             levelHeight[i] = if (i == 0) height else (levelHeight[i - 1] + 1) / 2
         }
-        shaders = shared ?: MotionShaders(gl, tier)
+        shaders = shared ?: MotionShaders(gl, tier).apply { while (compileNext()) Unit }
         rawFields = IntArray(levels) { fieldTexture(it) }
         fields = IntArray(levels) { fieldTexture(it) }
         verdict = gl.texture(1, 1, TextureFormat.RGBA16F, linear = false)

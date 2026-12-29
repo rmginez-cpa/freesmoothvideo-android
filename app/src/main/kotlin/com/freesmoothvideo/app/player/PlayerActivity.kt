@@ -52,6 +52,7 @@ import com.freesmoothvideo.app.video.SmoothRenderersFactory
 import com.freesmoothvideo.app.video.SmoothRouter
 import com.freesmoothvideo.core.NotSmoothed
 import com.freesmoothvideo.core.Routing
+import com.freesmoothvideo.core.SmoothingRule
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -259,10 +260,10 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
 
     private fun showStatus() {
         findViewById<View>(R.id.timing).isVisible = router.state.value.active
-        switch.isVisible = router.state.value.active
         switch.setText(if (smoothing) R.string.player_switch_on else R.string.player_switch_off)
         val tracks = player?.currentTracks ?: return
         val format = videoFormat(tracks)
+        switch.isVisible = router.state.value.active && format != null && whyNot(format) == null
         status.text = when {
             format != null -> describe(format)
             tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true) -> getString(R.string.player_no_decoder)
@@ -270,14 +271,18 @@ class PlayerActivity : ComponentActivity(), Player.Listener {
         }
     }
 
+    private fun rate(format: Format) = router.state.value.measuredRate ?: format.frameRate.takeIf { it > 0 }
+
+    private fun whyNot(format: Format): NotSmoothed? =
+        router.check(format) ?: NotSmoothed.ALREADY_SMOOTH.takeIf { rate(format).let { it != null && it > Routing.MAX_FRAME_RATE } }
+
     private fun describe(format: Format): String {
-        val rate = router.state.value.measuredRate ?: format.frameRate.takeIf { it > 0 }
-        val reason = router.check(format) ?: NotSmoothed.ALREADY_SMOOTH.takeIf { rate != null && rate > Routing.MAX_FRAME_RATE }
-        return when (reason) {
+        val rate = rate(format)
+        return when (whyNot(format)) {
             null -> when {
                 rate == null -> getString(R.string.player_smooth)
                 !smoothing -> getString(R.string.player_smoothing_off, RATE.format(rate))
-                !Routing.smooths(rate.toDouble(), player?.playbackParameters?.speed?.toDouble() ?: 1.0, 60.0) -> getString(R.string.player_fast_enough)
+                !SmoothingRule.helps(rate.toDouble(), player?.playbackParameters?.speed?.toDouble() ?: 1.0, 60.0) -> getString(R.string.player_fast_enough)
                 router.state.value.smoothing -> getString(R.string.player_smoothed, RATE.format(rate))
                 else -> getString(R.string.player_smooth_rate, RATE.format(rate))
             }
